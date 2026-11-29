@@ -372,7 +372,10 @@ when you enable a guardrail, Payo also writes the hook that makes it fire regard
   — and the gate stays shut until the change-audit skill records a pass for *that
   exact change*. The receipt it writes lives inside `.git/`, so it is never
   committed, and a later commit moves the key it is stamped with, re-closing the
-  gate. It stores nothing outside `.git/` and runs no model. Codex needs one
+  gate. It stores nothing outside `.git/` and runs no model. The agent writes
+  the receipt itself, so the gate proves the audit step ran for this change,
+  not that the audit was done well. Treat it as a guardrail, not a security
+  boundary. Codex needs one
   one-time `/hooks` trust step, which Payo prints. Tools with no usable pre-tool
   gate (Windsurf, Zed) are covered by the git hook above.
 

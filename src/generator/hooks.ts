@@ -329,15 +329,106 @@ function gates(a: Answers): Gate[] {
   return g;
 }
 
+/**
+ * `git`, then any global options, then the subcommand: `git commit`,
+ * `git -C repo commit`, `git -c k=v push`, `git --no-pager commit`. An option may
+ * take one value: a bare word or a quoted path. Matching only `git[[:space:]]+commit`
+ * let any global option walk past the gate, and agents use `-C` all the time,
+ * especially across worktrees.
+ */
+const GIT_SUBCOMMAND =
+  'git([[:space:]]+-[^[:space:]]+' +
+  // An option value: a quoted path (JSON-escaped `\"…\"` or `'…'`), or one bare word.
+  `([[:space:]]+(\\\\?"[^"]*"|'[^']*'|[^-[:space:]][^[:space:]]*))?)*[[:space:]]+`;
+
 const MATCH_PATTERN: Record<Gate['match'], string> = {
-  push: 'git[[:space:]]+push',
-  commit: 'git[[:space:]]+commit',
+  push: `${GIT_SUBCOMMAND}push`,
+  commit: `${GIT_SUBCOMMAND}commit`,
   sql: '(DROP|TRUNCATE|DELETE[[:space:]]+FROM)[[:space:]]|migrate[[:space:]]+(reset|deploy)|db[[:space:]]+push',
 };
+
+/**
+ * Commands that move HEAD. The push key is HEAD as it is when the hook runs, so
+ * `git commit -am x && git push` would push a commit the receipt never saw. A
+ * push chained after one of these is denied outright, whatever the receipt says.
+ */
+const MOVES_HEAD = `${GIT_SUBCOMMAND}(commit|merge|rebase|cherry-pick|am|pull|reset|revert|switch|checkout)`;
+
+/**
+ * Commit forms that can commit more than the staged changes, which are all the
+ * change-audit skill reads. `-a`, `-i`, `-o`, `-p` (alone or in a cluster such as
+ * `-am`), their long names, and paths after `--` pull working-tree content into
+ * the commit; a `git add` (or any index change) chained before the commit stages
+ * it after the hook has run. Checked only while the working tree holds unstaged
+ * or untracked changes: on a clean tree every form commits exactly the index.
+ * The flags are matched case-sensitively, so `-A`/`-C` options never count.
+ */
+const PAST_INDEX_FLAGS =
+  `${GIT_SUBCOMMAND}commit[^;&|]*[[:space:]]` +
+  // A short-flag cluster holding a/i/o/p before any value-taking flag (m F C c t):
+  // `-a`, `-am`, `-qam`, but not `-ma` (message "a").
+  `(-[^-[:space:]mFCct"'\\\\]*[aiop]|--(all|include|only|patch|interactive)?([[:space:]=]|$|"|\\\\))`;
+const PAST_INDEX_CHAIN = `${GIT_SUBCOMMAND}(add|stage|rm|mv|restore|reset|stash|apply|update-index).*${GIT_SUBCOMMAND}commit`;
+
+/** An unquoted path token as it appears inside the hook's JSON input. */
+const PATH_TOKEN = '([^[:space:]";&|\\\\]+)';
+
+/**
+ * Shell that moves the gate into the repository the command will act on, so
+ * the key and the receipt come from that repo and not from wherever the hook
+ * happens to run. Honours a `cd <dir> &&` (or `;`) before the git command and a
+ * `-C <dir>` on it, in that order, as git would. A path it cannot read (quoted,
+ * or a directory that does not exist) sets `U`, and the gate then denies: a
+ * fingerprint of the wrong repo is worse than none.
+ */
+function enterTargetRepo(): string {
+  // A command boundary in the JSON input: start, a non-word character, or a
+  // JSON-escaped newline (`\n`) between the lines of a multi-line command.
+  const start = '(^|[^[:alnum:]_./-]|\\\\n)';
+  const sep = '[[:space:]]*(&&|;|\\\\n)';
+  // `#` delimits the sed expressions: the patterns use `/` and `|` themselves.
+  const cdDir = `s#.*${start}cd[[:space:]]+${PATH_TOKEN}${sep}.*git.*#\\2#p`;
+  const gitC = `s#.*git[[:space:]][^;&|]*-C[[:space:]]+${PATH_TOKEN}.*#\\1#p`;
+  const quoted = `${start}cd[[:space:]]+(\\\\"|')|git[[:space:]][^;&|]*-C[[:space:]]+(\\\\"|')`;
+  return [
+    `  U=; printf '%s' "$IN" | grep -qE ${shSingleQuote(quoted)} && U=1`,
+    `  for P in "$(printf '%s' "$IN" | sed -nE ${shSingleQuote(cdDir)} | head -n 1)" "$(printf '%s' "$IN" | sed -nE ${shSingleQuote(gitC)} | head -n 1)"; do`,
+    '    [ -n "$P" ] || continue',
+    '    case $P in "~"*) P="$HOME${P#"~"}";; esac',
+    '    cd "$P" 2>/dev/null || U=1',
+    '  done',
+  ].join('\n');
+}
 
 /** Safe single-quoted sh literal (handles an apostrophe inside a message). */
 function shSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Print `message` through one of the tool's decision templates, then stop. */
+function emitDecision(message: string, template: string): string {
+  return `MSG=${shSingleQuote(message)}; printf '${template}' "$MSG"; exit 0`;
+}
+
+/**
+ * Deny a commit that could carry unstaged work past the staged-only audit (see
+ * `PAST_INDEX_FLAGS`). Quoted strings are dropped first, so a message such as
+ * `-m "drop -a"` is not read as a flag.
+ */
+function commitPastIndex(template: string): string[] {
+  const message =
+    'This commit can include changes that are not staged, and the change-audit skill checks ' +
+    'staged changes only. Stage what you want to commit with git add, run the change-audit ' +
+    'skill, then run git commit as its own command, without -a, -i, -o, -p or paths.';
+  const stripQuoted = `s/\\\\"[^"]*\\\\"//g; s/'[^']*'//g`;
+  return [
+    '  if git rev-parse --git-dir >/dev/null 2>&1 && { ! git diff --quiet 2>/dev/null || [ -n "$(git ls-files -o --exclude-standard 2>/dev/null | head -n 1)" ]; }; then',
+    `    S=$(printf '%s' "$IN" | sed -E ${shSingleQuote(stripQuoted)})`,
+    `    if printf '%s' "$S" | grep -qE ${shSingleQuote(PAST_INDEX_FLAGS)} || printf '%s' "$IN" | grep -qiE ${shSingleQuote(PAST_INDEX_CHAIN)}; then`,
+    `      ${emitDecision(message, template)}`,
+    '    fi',
+    '  fi',
+  ];
 }
 
 /**
@@ -348,16 +439,38 @@ function shSingleQuote(s: string): string {
  * that ignores the deny and re-runs the command walks through without ever
  * auditing. Here the receipt exists only if the skill wrote it, and only for the
  * exact change it signed off, so a blind retry — or a retry while a conflict is
- * unresolved — stays blocked. When the key cannot be read (no commits yet, not a
- * repo) the gate steps aside rather than blocking a command it cannot track.
+ * unresolved — stays blocked.
+ *
+ * The gate steps aside when there is nothing to audit: the key cannot be read
+ * (not a repo, no commits yet for a push), or nothing is staged for a commit.
+ * Without that, an empty index hashed to a constant, an audit of the empty diff
+ * recorded it, and every later `git commit -a` walked through.
  */
 function denyBranch(gate: Gate, template: string): string {
   const timing = gate.match === 'commit' ? 'commit' : 'push';
+  const unresolved =
+    `Payo's change-audit gate cannot tell which repository this ${timing} runs in. ` +
+    'Run it with an unquoted path (cd <dir> && git ..., or git -C <dir> ...) to an existing directory.';
+  const chained =
+    'Run git push as its own command. Chained after a command that moves HEAD (commit, merge, ' +
+    'rebase, pull, reset ...), the gate cannot tell which commits will be pushed. Commit first, ' +
+    'run the change-audit skill, then push.';
   return [
-    `if printf '%s' "$IN" | grep -qiE '${MATCH_PATTERN[gate.match]}'; then`,
+    `if printf '%s' "$IN" | grep -qiE ${shSingleQuote(MATCH_PATTERN[gate.match])}; then`,
+    enterTargetRepo(),
+    `  if [ -n "$U" ]; then ${emitDecision(unresolved, template)}; fi`,
+    ...(timing === 'push'
+      ? [
+          `  if printf '%s' "$IN" | grep -qiE ${shSingleQuote(`${MOVES_HEAD}.*${MATCH_PATTERN.push}`)}; then ${emitDecision(chained, template)}; fi`,
+        ]
+      : []),
+    ...(timing === 'commit' ? commitPastIndex(template) : []),
     `  K=$(${auditKeyCommand(timing)}); R=${AUDIT_RECEIPT}`,
+    // Nothing staged: nothing for the audit to read, and the forms that could
+    // commit unstaged work were already denied above.
+    ...(timing === 'commit' ? ['  git diff --cached --quiet 2>/dev/null && K='] : []),
     `  if [ -n "$K" ] && [ "$(cat "$R" 2>/dev/null)" != "$K" ]; then`,
-    `    MSG=${shSingleQuote(gate.message)}; printf '${template}' "$MSG"; exit 0`,
+    `    ${emitDecision(gate.message, template)}`,
     '  fi',
     'fi',
   ].join('\n');
@@ -376,8 +489,8 @@ function askBranches(asks: Gate[], template: string): string {
   return asks
     .map(
       (g) =>
-        `if printf '%s' "$IN" | grep -qiE '${MATCH_PATTERN[g.match]}'; then ` +
-        `MSG=${shSingleQuote(g.message)}; printf '${template}' "$MSG"; exit 0; fi`,
+        `if printf '%s' "$IN" | grep -qiE ${shSingleQuote(MATCH_PATTERN[g.match])}; then ` +
+        `${emitDecision(g.message, template)}; fi`,
     )
     .join('\n');
 }
