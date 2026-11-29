@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The commit gate no longer lets `git commit -a` through unaudited.** The
+  commit key is a hash of `git diff --staged`. With nothing staged, that is the
+  hash of empty input, so the skill audited an empty diff, recorded a pass, and
+  `git commit -am` then committed the unstaged edits. The receipt also stayed
+  valid for every later `-a` commit. The audit still reads the staged changes
+  only. The gate now steps aside when nothing is staged, and while the working
+  tree holds unstaged or untracked changes it denies the commit forms that
+  would carry them in: `-a`, `-i`, `-o`, `-p`, paths after `--`, and a
+  `git add` chained before the commit. The agent is told to stage, audit, then
+  run a plain `git commit`.
+- **Global git options no longer skip the gate.** `git -C <dir> commit`,
+  `git -c k=v push` and `git --no-pager commit` were not matched. They are now,
+  and the gate checks the repo that `-C <dir>` or a leading `cd <dir> &&`
+  points at. If it cannot resolve that path, it denies.
+- **A push chained after a commit stays blocked.** The push key is HEAD as it is
+  when the hook runs, so `git commit -am x && git push` pushed a commit the
+  audit never saw. A push chained after a command that moves HEAD is now denied
+  and the agent is told to push on its own.
+
 ## [2.5.0] - 2026-10-24
 
 ### Added

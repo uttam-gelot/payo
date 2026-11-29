@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { execSync } from 'child_process';
 import { join } from 'path';
 import { inTempProject } from '../helpers/tmpProject';
-import { initGitRepo, commitEmpty } from '../helpers/gitRepo';
+import { initGitRepo, commitEmpty, git } from '../helpers/gitRepo';
 import { emitHooks, mergeLefthook, hookSetupHints } from '../../src/generator/hooks';
 import { detectHookRunner } from '../../src/detect/hooks';
 import { planHooks, auditReceiptCommand, SECRET_SCAN_COMMAND } from '../../src/generator/hookplan';
@@ -147,7 +147,7 @@ describe('emitHooks — native pre-tool gate', () => {
       expect(command).toContain('permissionDecision":"deny');
       expect(command).not.toContain('permissionDecision":"ask');
       expect(command).toContain('change-audit');
-      expect(command).toContain('git[[:space:]]+push');
+      expect(command).toContain('[[:space:]]+push');
     }));
 
   it('keeps ask for the gates that are genuinely a human decision', () =>
@@ -196,6 +196,29 @@ describe('emitHooks — native pre-tool gate', () => {
       expect(command).toContain('cat "$R"');
       expect(command).not.toMatch(/>\s*"?\$R/);
       expect(command).not.toContain('payo-audit-gate');
+    }));
+
+  it('keeps a push chained after a HEAD-moving command shut, even with a valid receipt', () =>
+    inTempProject((dir) => {
+      initGitRepo(dir);
+      emitHooks({ auditSkill: true, auditTiming: 'push' }, ['claude']);
+      const command = readJson<ClaudeCfg>(join(dir, '.claude/settings.json')).hooks.PreToolUse[0]
+        .hooks[0].command;
+      const run = (cmd: string): string =>
+        execSync(command, {
+          cwd: dir,
+          shell: '/bin/sh',
+          input: JSON.stringify({ tool_input: { command: cmd } }),
+        }).toString();
+      execSync(auditReceiptCommand('push'), { cwd: dir, shell: '/bin/sh' });
+      expect(run('git push')).toBe('');
+      // The key is HEAD before the commit runs, so the new commit was never audited.
+      expect(run('git commit -am x && git push')).toContain('"deny"');
+      expect(run('git pull --rebase; git push')).toContain('"deny"');
+      // Global options no longer hide the push from the gate.
+      commitEmpty(dir, 'second');
+      expect(run('git -c push.default=current push')).toContain('"deny"');
+      expect(run('git --no-pager push')).toContain('"deny"');
     }));
 
   it('stays silent on a command it does not guard', () =>
@@ -545,5 +568,107 @@ describe('detectHookRunner', () => {
     inTempProject((dir) => {
       mkdirSync(join(dir, '.husky'));
       expect(detectHookRunner()?.runner).toBe('husky');
+    }));
+});
+
+describe('change-audit gate — a commit carries only the staged changes the audit read', () => {
+  // The repo lives in a subdirectory so the gate config Payo writes is not part
+  // of the change under test.
+  const setup = (dir: string): { repo: string; run: (cmd: string, cwd?: string) => string } => {
+    emitHooks({ auditSkill: true, auditTiming: 'commit' }, ['claude']);
+    const command = readJson<ClaudeCfg>(join(dir, '.claude/settings.json')).hooks.PreToolUse[0]
+      .hooks[0].command;
+    const repo = join(dir, 'repo');
+    mkdirSync(repo);
+    initGitRepo(repo);
+    writeFileSync(join(repo, 'f'), 'a\n');
+    git(repo, 'add', 'f');
+    git(repo, 'commit', '-q', '-m', 'f');
+    const run = (cmd: string, cwd = repo): string =>
+      execSync(command, {
+        cwd,
+        shell: '/bin/sh',
+        input: JSON.stringify({ tool_input: { command: cmd } }),
+      }).toString();
+    return { repo, run };
+  };
+  const record = (repo: string): void => {
+    execSync(auditReceiptCommand('commit'), { cwd: repo, shell: '/bin/sh' });
+  };
+  const PAST_INDEX = 'not staged';
+
+  it('denies `-a` on unstaged edits instead of trusting an audit of the empty index', () =>
+    inTempProject((dir) => {
+      const { repo, run } = setup(dir);
+      writeFileSync(join(repo, 'f'), 'b\n'); // edited, nothing staged
+      record(repo); // the old hole: an audit of the empty diff
+      for (const cmd of [
+        'git commit -am x',
+        'git commit -qam x',
+        'git commit -a -m x',
+        'git commit --all -m x',
+        'git commit -p -m x',
+        'git commit -m x -- f',
+        'git add f && git commit -m x',
+      ])
+        expect(run(cmd)).toContain(PAST_INDEX);
+      // A message that mentions a flag is not a flag.
+      expect(run('git commit -m "drop -a"')).toBe('');
+    }));
+
+  it('opens for a plain commit of exactly the audited staged changes', () =>
+    inTempProject((dir) => {
+      const { repo, run } = setup(dir);
+      writeFileSync(join(repo, 'f'), 'b\n');
+      git(repo, 'add', 'f');
+      writeFileSync(join(repo, 'f'), 'c\n'); // unstaged on top: not part of the commit
+      expect(run('git commit -m x')).toContain('"deny"');
+      record(repo);
+      expect(run('git commit -m x')).toBe('');
+      expect(run('git commit -am x')).toContain(PAST_INDEX); // would add the unstaged edit
+      // Restaging moves the key: the new staged change needs its own audit.
+      git(repo, 'add', 'f');
+      expect(run('git commit -m x')).toContain('"deny"');
+    }));
+
+  it('allows any commit form on a clean tree, where it commits exactly the index', () =>
+    inTempProject((dir) => {
+      const { repo, run } = setup(dir);
+      writeFileSync(join(repo, 'f'), 'b\n');
+      git(repo, 'add', 'f');
+      record(repo);
+      expect(run('git commit -am x')).toBe('');
+      expect(run('git add -A && git commit -m x')).toBe('');
+      // An untracked file would be swept in by the chained add.
+      writeFileSync(join(repo, 'new'), 'n\n');
+      expect(run('git add -A && git commit -m x')).toContain(PAST_INDEX);
+    }));
+
+  it('steps aside when nothing is staged and nothing unstaged could be committed', () =>
+    inTempProject((dir) => {
+      const { run } = setup(dir);
+      expect(run('git commit --amend -m "new message"')).toBe('');
+      expect(run('git commit -am x')).toBe('');
+    }));
+
+  it('fingerprints the repo named by -C or cd, not the directory the hook runs in', () =>
+    inTempProject((dir) => {
+      const { repo, run } = setup(dir);
+      writeFileSync(join(repo, 'f'), 'b\n');
+      git(repo, 'add', 'f');
+      expect(run(`git -C ${repo} commit -m x`, dir)).toContain('"deny"');
+      expect(run(`cd ${repo} && git commit -m x`, dir)).toContain('"deny"');
+      expect(run(`cd ${repo}\ngit commit -m x`, dir)).toContain('"deny"');
+      record(repo);
+      expect(run(`git -C ${repo} commit -m x`, dir)).toBe('');
+      expect(run(`cd ${repo} && git commit -m x`, dir)).toBe('');
+    }));
+
+  it('denies when it cannot resolve the target repo, instead of checking the wrong one', () =>
+    inTempProject((dir) => {
+      const { repo, run } = setup(dir);
+      expect(run('git -C /payo/does/not/exist commit -m x')).toContain('cannot tell which');
+      expect(run(`git -C "${repo}" commit -m x`)).toContain('cannot tell which');
+      expect(run(`cd '${repo}' && git commit -m x`)).toContain('cannot tell which');
     }));
 });
