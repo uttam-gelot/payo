@@ -341,11 +341,77 @@ const GIT_SUBCOMMAND =
   // An option value: a quoted path (JSON-escaped `\"…\"` or `'…'`), or one bare word.
   `([[:space:]]+(\\\\?"[^"]*"|'[^']*'|[^-[:space:]][^[:space:]]*))?)*[[:space:]]+`;
 
-const MATCH_PATTERN: Record<Gate['match'], string> = {
+const MATCH_PATTERN: Record<'push' | 'commit', string> = {
   push: `${GIT_SUBCOMMAND}push`,
   commit: `${GIT_SUBCOMMAND}commit`,
-  sql: '(DROP|TRUNCATE|DELETE[[:space:]]+FROM)[[:space:]]|migrate[[:space:]]+(reset|deploy)|db[[:space:]]+push',
 };
+
+/**
+ * Shell that sets `CMD` to the command the tool is about to run, still
+ * JSON-escaped (`\"`, `\n`) as the patterns expect. Claude and Codex nest it in
+ * `tool_input.command`, Cursor puts `command` at the top level; the last
+ * unescaped `"command"` key is the one. The rest of the input (the Bash
+ * `description`, the cwd, the transcript path) is not the command: matching it
+ * asked about SQL for a description that began "Drop focus color…". When no
+ * `command` string is found (a shape the gate does not know), `CMD` is the whole
+ * input, so an unknown shape is still checked, never skipped.
+ */
+const EXTRACT_COMMAND =
+  `CMD=$(printf '%s' "$IN" | sed -nE ${shSingleQuote('s/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\\\]|\\\\.)*)".*/\\1/p')} | head -n 1)\n` +
+  '[ -n "$CMD" ] || CMD=$IN';
+
+/**
+ * A word start inside the JSON-escaped command: line start, a character that
+ * cannot be part of a name, or an escaped newline (`\n`) between the lines of a
+ * multi-line command or heredoc.
+ */
+const WORD_START = '(^|[^[:alnum:]_.-]|\\\\n)';
+
+/** Commands that destroy or rewrite a database on their own. */
+const DB_DESTRUCTIVE_TOOL =
+  `${WORD_START}(` +
+  [
+    'prisma[[:space:]]+(migrate[[:space:]]+(reset|deploy)|db[[:space:]]+push)',
+    'drizzle-kit[[:space:]]+(push|drop)',
+    'supabase[[:space:]]+db[[:space:]]+(reset|push)',
+    '(rails|rake)[[:space:]]+db:(drop|reset|schema:load)',
+    'manage\\.py[[:space:]]+flush',
+    'artisan[[:space:]]+(migrate:(fresh|reset)|db:wipe)',
+    'typeorm[[:space:]]+schema:drop',
+    'flyway[[:space:]]+clean',
+    'dropdb',
+    'redis-cli[[:space:]].*flush(all|db)',
+    '(run|bun|pnpm|yarn)[[:space:]]+db:(reset|drop|push|wipe|fresh)',
+  ].join('|') +
+  ')';
+
+/** A database client that would run the statements on the same command line. */
+const DB_CLIENT =
+  `${WORD_START}(psql|mysql|mariadb|sqlite3|sqlcmd|mongosh|clickhouse-client|duckdb)([[:space:]]|$)` +
+  '|wrangler[[:space:]]+d1[[:space:]]+execute';
+
+/** Destructive statements: SQL, and the mongosh equivalents. */
+const DESTRUCTIVE_STATEMENT =
+  '(^|[^[:alnum:]_]|\\\\n)(DROP[[:space:]]+(TABLE|DATABASE|SCHEMA|INDEX|VIEW|COLUMN)|TRUNCATE[[:space:]]|' +
+  'DELETE[[:space:]]+FROM|ALTER[[:space:]]+TABLE[[:space:]].*DROP[[:space:]]|' +
+  'UPDATE[[:space:]]+[^[:space:]]+[[:space:]]+SET[[:space:]])' +
+  '|\\.(dropDatabase|drop|deleteMany)\\(';
+
+/** `grep` of the extracted command, case-insensitive. */
+function cmdMatches(pattern: string): string {
+  return `printf '%s' "$CMD" | grep -qiE ${shSingleQuote(pattern)}`;
+}
+
+/**
+ * The shell condition for a gate. A SQL keyword alone proves nothing: it shows
+ * up in commit messages, grep patterns and source written through a heredoc. It
+ * counts only when a database client runs on the same command line, or when the
+ * command is a tool that destroys data by itself (`prisma migrate reset`).
+ */
+function gateCondition(match: Gate['match']): string {
+  if (match !== 'sql') return cmdMatches(MATCH_PATTERN[match]);
+  return `{ ${cmdMatches(DB_DESTRUCTIVE_TOOL)} || { ${cmdMatches(DB_CLIENT)} && ${cmdMatches(DESTRUCTIVE_STATEMENT)}; }; }`;
+}
 
 /**
  * Commands that move HEAD. The push key is HEAD as it is when the hook runs, so
@@ -391,8 +457,8 @@ function enterTargetRepo(): string {
   const gitC = `s#.*git[[:space:]][^;&|]*-C[[:space:]]+${PATH_TOKEN}.*#\\1#p`;
   const quoted = `${start}cd[[:space:]]+(\\\\"|')|git[[:space:]][^;&|]*-C[[:space:]]+(\\\\"|')`;
   return [
-    `  U=; printf '%s' "$IN" | grep -qE ${shSingleQuote(quoted)} && U=1`,
-    `  for P in "$(printf '%s' "$IN" | sed -nE ${shSingleQuote(cdDir)} | head -n 1)" "$(printf '%s' "$IN" | sed -nE ${shSingleQuote(gitC)} | head -n 1)"; do`,
+    `  U=; printf '%s' "$CMD" | grep -qE ${shSingleQuote(quoted)} && U=1`,
+    `  for P in "$(printf '%s' "$CMD" | sed -nE ${shSingleQuote(cdDir)} | head -n 1)" "$(printf '%s' "$CMD" | sed -nE ${shSingleQuote(gitC)} | head -n 1)"; do`,
     '    [ -n "$P" ] || continue',
     '    case $P in "~"*) P="$HOME${P#"~"}";; esac',
     '    cd "$P" 2>/dev/null || U=1',
@@ -423,8 +489,8 @@ function commitPastIndex(template: string): string[] {
   const stripQuoted = `s/\\\\"[^"]*\\\\"//g; s/'[^']*'//g`;
   return [
     '  if git rev-parse --git-dir >/dev/null 2>&1 && { ! git diff --quiet 2>/dev/null || [ -n "$(git ls-files -o --exclude-standard 2>/dev/null | head -n 1)" ]; }; then',
-    `    S=$(printf '%s' "$IN" | sed -E ${shSingleQuote(stripQuoted)})`,
-    `    if printf '%s' "$S" | grep -qE ${shSingleQuote(PAST_INDEX_FLAGS)} || printf '%s' "$IN" | grep -qiE ${shSingleQuote(PAST_INDEX_CHAIN)}; then`,
+    `    S=$(printf '%s' "$CMD" | sed -E ${shSingleQuote(stripQuoted)})`,
+    `    if printf '%s' "$S" | grep -qE ${shSingleQuote(PAST_INDEX_FLAGS)} || printf '%s' "$CMD" | grep -qiE ${shSingleQuote(PAST_INDEX_CHAIN)}; then`,
     `      ${emitDecision(message, template)}`,
     '    fi',
     '  fi',
@@ -456,12 +522,12 @@ function denyBranch(gate: Gate, template: string): string {
     'rebase, pull, reset ...), the gate cannot tell which commits will be pushed. Commit first, ' +
     'run the change-audit skill, then push.';
   return [
-    `if printf '%s' "$IN" | grep -qiE ${shSingleQuote(MATCH_PATTERN[gate.match])}; then`,
+    `if ${gateCondition(gate.match)}; then`,
     enterTargetRepo(),
     `  if [ -n "$U" ]; then ${emitDecision(unresolved, template)}; fi`,
     ...(timing === 'push'
       ? [
-          `  if printf '%s' "$IN" | grep -qiE ${shSingleQuote(`${MOVES_HEAD}.*${MATCH_PATTERN.push}`)}; then ${emitDecision(chained, template)}; fi`,
+          `  if ${cmdMatches(`${MOVES_HEAD}.*${MATCH_PATTERN.push}`)}; then ${emitDecision(chained, template)}; fi`,
         ]
       : []),
     ...(timing === 'commit' ? commitPastIndex(template) : []),
@@ -487,11 +553,7 @@ function denyBranch(gate: Gate, template: string): string {
  */
 function askBranches(asks: Gate[], template: string): string {
   return asks
-    .map(
-      (g) =>
-        `if printf '%s' "$IN" | grep -qiE ${shSingleQuote(MATCH_PATTERN[g.match])}; then ` +
-        `${emitDecision(g.message, template)}; fi`,
-    )
+    .map((g) => `if ${gateCondition(g.match)}; then ` + `${emitDecision(g.message, template)}; fi`)
     .join('\n');
 }
 
@@ -511,6 +573,7 @@ function gateCommand(relevant: Gate[], spec: AskTool): string {
   return [
     `# ${GATE_MARK}`,
     'IN=$(cat)',
+    EXTRACT_COMMAND,
     ...(deny ? [denyBranch(deny, spec.denyTemplate)] : []),
     ...(asks.length > 0 ? [askBranches(asks, spec.askTemplate)] : []),
     ...(spec.allowDefault ? [`printf '%s' '${spec.allowDefault}'`] : []),

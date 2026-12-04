@@ -27,6 +27,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the hook runs, so `git commit -am x && git push` pushed a commit the
   audit never saw. A push chained after a command that moves HEAD is now denied
   and the agent is told to push on its own.
+- **The SQL gate no longer asks about descriptions and commit messages.**
+  Every gate grepped the tool's whole input, so a Bash description such as
+  "Drop focus color change" asked about destructive SQL. Across 17,886 real
+  Claude shell calls the old SQL gate asked 49 times, and not once for
+  destructive SQL. The gates now match only the command (`tool_input.command`,
+  or Cursor's top-level `command`) and fall back to the whole input when they
+  cannot find one. A SQL statement (`DROP TABLE`, `DELETE FROM`, `TRUNCATE`,
+  `ALTER TABLE … DROP`, `UPDATE … SET`) counts only when a database client
+  (`psql`, `mysql`, `sqlite3`, `mongosh`, `wrangler d1 execute`, …) runs on the
+  same command line. Tools that destroy data on their own are named directly:
+  `prisma migrate reset`, `drizzle-kit push`, `supabase db reset`,
+  `rails db:drop`, `manage.py flush`, `artisan migrate:fresh`, `dropdb`,
+  `redis-cli FLUSHALL`, `npm run db:reset` and others. The same scope fix
+  applies to the commit and push gates, so a description that mentions
+  `git push` no longer triggers the change-audit deny. Re-run Payo to update
+  an existing gate.
 
 ## [2.5.0] - 2026-10-24
 
