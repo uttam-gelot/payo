@@ -672,3 +672,111 @@ describe('change-audit gate — a commit carries only the staged changes the aud
       expect(run(`cd '${repo}' && git commit -m x`)).toContain('cannot tell which');
     }));
 });
+
+describe('pre-tool gate — matches the command, not the rest of the tool input', () => {
+  // The whole stdin a real tool sends, not just `{ tool_input: { command } }`:
+  // a Bash description, the cwd and the transcript path all sit next to the
+  // command, and none of them is what runs.
+  const claudeInput = (command: string, description = 'Run it'): string =>
+    JSON.stringify({
+      session_id: 'abc',
+      transcript_path: '/Users/x/.claude/projects/drop-table/t.jsonl',
+      cwd: '/Users/x/project',
+      permission_mode: 'default',
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Bash',
+      tool_input: { command, description, timeout: 120000 },
+    });
+  const claudeGate = (dir: string): string =>
+    readJson<ClaudeCfg>(join(dir, '.claude/settings.json')).hooks.PreToolUse[0].hooks[0].command;
+  const runGate = (command: string, input: string, cwd: string): string =>
+    execSync(command, { cwd, shell: '/bin/sh', input }).toString();
+  const SQL_ASK = 'destructive SQL';
+
+  it('asks only for commands that would destroy data', () =>
+    inTempProject((dir) => {
+      emitHooks({ dbSafety: true }, ['claude']);
+      const gate = claudeGate(dir);
+      const asks = (cmd: string, description?: string): boolean =>
+        runGate(gate, claudeInput(cmd, description), dir).includes(SQL_ASK);
+
+      for (const cmd of [
+        'psql -c "DROP TABLE users"',
+        'psql $DATABASE_URL -c "truncate events"',
+        'mysql -e "DELETE FROM users WHERE 1"',
+        'sqlite3 app.db "UPDATE users SET admin = 1"',
+        'sqlite3 app.db "ALTER TABLE users DROP COLUMN email"',
+        "psql <<'SQL'\ndelete from sessions;\nSQL",
+        'cd api && psql -f - <<SQL\nDROP DATABASE app;\nSQL',
+        'mongosh app --eval "db.dropDatabase()"',
+        'wrangler d1 execute prod --command "DROP TABLE logs"',
+        'npx prisma migrate reset --force',
+        'npx prisma db push',
+        'bunx drizzle-kit push',
+        'supabase db reset',
+        'bin/rails db:drop',
+        'python manage.py flush',
+        'php artisan migrate:fresh',
+        'dropdb app',
+        'redis-cli -n 0 FLUSHALL',
+        'npm run db:reset',
+      ])
+        expect([cmd, asks(cmd)]).toEqual([cmd, true]);
+
+      for (const cmd of [
+        // The case that started this: SQL-looking words only in the description.
+        ["python3 - <<'EOF'\nprint(1)\nEOF", 'Drop focus color change; unify field borders'],
+        ['git commit -m "Drop the legacy table"', 'Commit'],
+        ['grep -rn "DELETE FROM" src', 'Find deletes'],
+        ['cat > q.rs <<\'EOF\'\nconst Q: &str = "DROP TABLE x";\nEOF', 'Write file'],
+        ['rg "truncate " lib', 'Search'],
+        ['psql -c "select * from users"', 'Read rows'],
+        ['mysqldump app > backup.sql', 'Back up'],
+        ['npx prisma migrate dev', 'Migrate'],
+        ['echo deleted from cache', 'Echo'],
+      ])
+        expect([cmd[0], asks(cmd[0], cmd[1])]).toEqual([cmd[0], false]);
+    }));
+
+  it("reads Cursor's top-level command field the same way", () =>
+    inTempProject((dir) => {
+      emitHooks({ dbSafety: true }, ['cursor']);
+      const gate = readJson<{ hooks: { beforeShellExecution: { command: string }[] } }>(
+        join(dir, '.cursor/hooks.json'),
+      ).hooks.beforeShellExecution[0].command;
+      const input = (command: string): string =>
+        JSON.stringify({ command, cwd: '', hook_event_name: 'beforeShellExecution' });
+      expect(runGate(gate, input('psql -c "DROP TABLE users"'), dir)).toContain(SQL_ASK);
+      expect(runGate(gate, input('ls'), dir)).not.toContain(SQL_ASK);
+    }));
+
+  it('checks the whole input when it finds no command field', () =>
+    inTempProject((dir) => {
+      emitHooks({ dbSafety: true }, ['claude']);
+      const gate = claudeGate(dir);
+      // A shape the gate does not know: fail towards asking, never skip.
+      const input = JSON.stringify({ toolArgs: { cmd: 'npx prisma migrate reset' } });
+      expect(runGate(gate, input, dir)).toContain(SQL_ASK);
+    }));
+
+  it('ignores git words in the description; text inside the command still counts', () =>
+    inTempProject((dir) => {
+      initGitRepo(dir);
+      emitHooks({ auditSkill: true, auditTiming: 'push', confirmPush: true }, ['claude']);
+      const gate = claudeGate(dir);
+      const run = (cmd: string, description?: string): string =>
+        runGate(gate, claudeInput(cmd, description), dir);
+      expect(run('ls', 'then git push the branch')).toBe('');
+      expect(run('echo "git push origin main" > notes.txt')).toContain('"deny"'); // still a match in the command
+      expect(run('cat <<EOF\nrun git push when done\nEOF', 'Print')).toContain('"deny"');
+      expect(run('git push origin main', 'Publish')).toContain('"deny"');
+    }));
+
+  it('keeps escaped quotes inside the command', () =>
+    inTempProject((dir) => {
+      emitHooks({ dbSafety: true }, ['claude']);
+      const gate = claudeGate(dir);
+      const input = claudeInput('psql -c "DROP TABLE \\"user\\""', 'Drop it');
+      expect(runGate(gate, input, dir)).toContain(SQL_ASK);
+    }));
+});
