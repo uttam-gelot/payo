@@ -154,6 +154,32 @@ describe('selectSkills', () => {
     expect(plain.buildPrompt(base)).not.toContain('never runs tests');
   });
 
+  it('change-audit runs the standard passes only at the standard depth', () => {
+    const skill = (a: Answers) => selectSkills(a).find((s) => s.id === 'change-audit')!;
+    const passes = ['Ticket:', 'Callers:', 'Stale references:', 'Reuse:'];
+    const base: Answers = { ...contexts.tsBackend, auditSkill: true, auditTiming: 'push' };
+
+    for (const auditDepth of [undefined, 'quick']) {
+      const a: Answers = { ...base, auditDepth };
+      for (const text of [skill(a).staticBody!(a), skill(a).buildPrompt(a)]) {
+        for (const p of passes) expect(text).not.toContain(p);
+        expect(text).not.toContain('checked: <pass>');
+      }
+    }
+
+    const std: Answers = { ...base, auditDepth: 'standard' };
+    const body = skill(std).staticBody!(std);
+    const prompt = skill(std).buildPrompt(std);
+    for (const text of [body, prompt]) {
+      for (const p of passes) expect(text).toContain(p);
+      expect(text).toContain('`checked: <pass> — <result>`');
+      expect(text).toContain('payo-audit-receipt');
+    }
+    // The passes run before the report, and the receipt stays the last step.
+    expect(body.indexOf('Reuse:')).toBeLessThan(body.indexOf('4. Report'));
+    expect(prompt.indexOf('(3b)')).toBeLessThan(prompt.indexOf('(4) It must END'));
+  });
+
   it('change-audit description names only the chosen timing', () => {
     const spec = (a: Answers) => selectSkills(a).find((s) => s.id === 'change-audit')!;
 

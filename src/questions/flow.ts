@@ -397,6 +397,15 @@ const core: Record<string, Question> = {
     allowOther: false,
     when: (a) => a.auditSkill === true,
   },
+  auditDepth: {
+    id: 'auditDepth',
+    type: 'select',
+    summary: 'Audit depth',
+    message: 'How much should the change-audit check?',
+    options: opt.auditDepthOptions,
+    allowOther: false,
+    when: (a) => a.auditSkill === true,
+  },
   reviewSkill: {
     id: 'reviewSkill',
     type: 'confirm',
@@ -529,8 +538,8 @@ export const flow: FlowSection[] = [
   // formatter, linter and test runner are settled.
   single(core.hookPolicy, core.hookRunner),
   // Opt-in change-audit skill — asked explicitly on every project; the timing
-  // follow-up only surfaces once opted in.
-  single(core.auditSkill, core.auditTiming),
+  // and depth follow-ups only surface once opted in.
+  single(core.auditSkill, core.auditTiming, core.auditDepth),
   // Opt-in pr-review skill, then one gate over the team's review defaults. The
   // gate is asked even in detect-everything mode: these are preferences the code
   // cannot show, and the user has just opted in.

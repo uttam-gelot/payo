@@ -63,6 +63,8 @@ describe('flow gating by project type', () => {
     expect(reachable(base).has('auditTiming')).toBe(false);
     expect(reachable({ ...base, auditSkill: true }).has('auditTiming')).toBe(true);
     expect(reachable({ ...base, auditSkill: false }).has('auditTiming')).toBe(false);
+    expect(reachable(base).has('auditDepth')).toBe(false);
+    expect(reachable({ ...base, auditSkill: true }).has('auditDepth')).toBe(true);
   });
 
   it('asks the code-review opt-in on every project but hides its settings until opted in', () => {

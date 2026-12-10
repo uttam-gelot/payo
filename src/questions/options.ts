@@ -643,6 +643,19 @@ export const hookRunnerOptions: Option<string>[] = [
   { value: 'none', label: "None — don't add a hook runner" },
 ];
 
+/** How much the change-audit skill checks beyond the relevant skills. */
+export const auditDepthOptions: Option<string>[] = [
+  {
+    value: 'quick',
+    label: 'Quick — compare the change with the relevant skills only',
+    hint: 'recommended',
+  },
+  {
+    value: 'standard',
+    label: 'Standard — also check the ticket, callers, stale references and reuse',
+  },
+];
+
 /** When the change-audit skill should run in the workflow. */
 export const auditTimingOptions: Option<string>[] = [
   { value: 'push', label: 'Before pushing to a remote', hint: 'recommended' },

@@ -456,13 +456,14 @@ const skills: SkillSpec[] = [
         "Any changed-path globs it lists must match this project's real layout (for example a " +
         '`src/` prefix when code lives under `src/`), and it must name only tools this project ' +
         'uses. ' +
+        auditDepthPrompt(a) +
         `(4) It must END with this exact step, verbatim: ${auditReceiptStep(timing)} A native git ` +
         `gate blocks the ${timing === 'push' ? 'push' : 'commit'} until that receipt is written, so ` +
         'the skill is useless without this final step — always include it.' +
         auditExclusion(hookPlanFrom(a))
       );
     },
-    staticBody: (a): string => auditStaticBody(auditTiming(a), hookPlanFrom(a)),
+    staticBody: (a): string => auditStaticBody(auditTiming(a), hookPlanFrom(a), auditStandard(a)),
   },
   {
     id: 'pr-review',
@@ -481,6 +482,41 @@ const skills: SkillSpec[] = [
 /** Audit timing answer, defaulting to 'push' (the recommended timing) when unset. */
 function auditTiming(a: Answers): 'commit' | 'push' {
   return a.auditTiming === 'commit' ? 'commit' : 'push';
+}
+
+/** True when the team chose the standard audit depth; quick is the default. */
+function auditStandard(a: Answers): boolean {
+  return a.auditDepth === 'standard';
+}
+
+/**
+ * The standard depth's extra passes, shared verbatim by the static body and the
+ * AI meta-prompt. Each prints a `checked:` line so a skipped pass is visible.
+ */
+const AUDIT_PASSES = [
+  'Ticket: if the branch or commits name a ticket you can read, check each acceptance criterion against the change. Otherwise print `checked: ticket — none linked`.',
+  'Callers: for each changed function, export, route, query key or config value, search its users and the code beside it that does the same job. Flag the ones the change missed.',
+  'Stale references: after a rename, a removal, or a file-extension or tooling change, search for the old name in code, docs, AGENTS.md, ignore files, and hook and CI config.',
+  'Reuse: for each new helper, search for an existing one that does the same job.',
+];
+
+/** The standard-depth passes as a lettered sub-list of step 3, or [] for the quick depth. */
+function auditPassLines(standard: boolean): string[] {
+  if (!standard) return [];
+  return [
+    '   Also run these passes. Print one `checked: <pass> — <result>` line for each. A miss is a conflict unless the change explains it:',
+    ...AUDIT_PASSES.map((p, i) => `   ${String.fromCharCode(97 + i)}. ${p}`),
+  ];
+}
+
+/** The meta-prompt clause asking for the standard passes; '' for the quick depth. */
+function auditDepthPrompt(a: Answers): string {
+  if (!auditStandard(a)) return '';
+  return (
+    '(3b) After the skill comparison, the skill must run these passes, each verbatim, and ' +
+    'print one `checked: <pass> — <result>` line for each; a miss is a conflict unless the ' +
+    `change explains it: ${AUDIT_PASSES.map((p, i) => `(${String.fromCharCode(97 + i)}) ${p}`).join(' ')} `
+  );
 }
 
 /** Gerund phrase for prose ("committing" / "pushing to a remote"). */
@@ -525,6 +561,7 @@ function auditReceiptStep(timing: 'commit' | 'push'): string {
 function auditStaticBody(
   timing: 'commit' | 'push',
   plan?: ReturnType<typeof hookPlanFrom>,
+  standard = false,
 ): string {
   const changeSet =
     timing === 'push'
@@ -537,6 +574,7 @@ function auditStaticBody(
     '1. Get the change set with ' + changeSet + '.',
     '2. From the changed files, pick ONLY the few skills in `.agents/skills/` that are relevant (judge by each skill directory name and its description — do not open every skill).',
     '3. Compare the change against just those skills.',
+    ...auditPassLines(standard),
     '4. Report: one line per checked skill (pass, or the specific conflict), then a one-line verdict. Flag conflicts for the human to fix; do not rewrite code.',
     '5. ' + auditReceiptStep(timing),
     ...(automated
