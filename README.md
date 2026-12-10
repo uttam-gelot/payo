@@ -338,7 +338,10 @@ Optionally, Payo adds a **change-audit** skill (`.agents/skills/change-audit/SKI
 if you opt in, it asks when to run — before every commit or before pushing — and the
 agent uses it at that point to check your pending change against the relevant project
 skills and flag anything that conflicts. It reads the diff and reports — it never runs
-your tests, linter or formatter, because your git hook already does.
+your tests, linter or formatter, because your git hook already does. Pick the **standard**
+depth and it also checks the linked ticket's acceptance criteria, the callers of what you
+changed, stale references to old names, and existing helpers you could reuse, printing one
+`checked:` line for each.
 
 Payo can also add a **pr-review** skill for code and PR reviews. See
 [Code and PR reviews](#code-and-pr-reviews).
@@ -446,7 +449,15 @@ your project skills. In Claude Code that is one `AskUserQuestion` prompt.
 **Verified, labeled, ordered.** It checks each finding against the surrounding code
 before reporting it, labels it the [Conventional Comments](https://conventionalcomments.org/)
 way (`issue (blocking):`, `suggestion:`, `nitpick:`, and so on), and puts the worst
-first.
+first. Each finding is its own block: where (file, line, function), the problem, the
+fix, and a confidence score. Every issue is shown; only suggestions and nitpicks are
+capped.
+
+**Reads past the diff hunk.** It reads the whole function around each change, so an
+access-control gap or a wrong status code in a touched handler is reported even when
+it was there before. A concrete failure is never downgraded to a suggestion, and a
+change that makes a delete, a payment, or an outbound message start to run is blocking
+until it has a dry run or kill switch and a sign-off.
 
 **You pick what happens next.** Stop, let it fix the issues in your own change, post
 one review on the PR / MR after a confirm, or get inline comments to paste yourself.

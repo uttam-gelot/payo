@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A standard depth for the change-audit skill.** A new question asks how much
+  the audit checks. Quick (the default) works as before. Standard also checks
+  the linked ticket's acceptance criteria, the callers of each changed function
+  or config value, stale references after a rename or tooling change, and
+  existing helpers a new one copies. Each pass prints a `checked:` line, so a
+  skipped pass shows. Re-run Payo and pick Standard to get it.
+
+### Changed
+
+- **The pr-review skill reads past the diff hunk.** It used to skip every
+  problem on a line the change did not write, which hid real bugs in refactor,
+  type-only and conversion PRs where almost every line is touched but little is
+  new. It now reads the whole function around each change and reports
+  pre-existing problems there when they are access control, a whole request body
+  written to the database, a wrong status code, or a concrete failure. Security
+  checks cover touched handlers (ownership, 401 vs 403, mass assignment), not
+  only new routes.
+- **New pr-review checks.** A change that makes a delete, a payment or an
+  outbound message start to run, including old code it makes reachable, is
+  blocking without a dry run or kill switch, a transaction or a way to resume,
+  and a named sign-off. The review also lists runtime behavior changes in
+  refactors, compares edited conditions for null, 0, empty string and false,
+  checks that create and update write the same fields, checks that mocks behave
+  like the real dependency, checks batch jobs for failures hidden by the loop,
+  and checks claims such as "fixes error X" with read-only reads. A lockfile is
+  reviewed when it is the whole change.
+- **pr-review findings are labeled by impact.** A concrete failure is at least
+  `issue:` whatever focus or level was picked. A skill rule the codebase already
+  breaks often is a `suggestion:`. Every issue and question is shown; only
+  suggestions and nitpicks are capped at 10. "Done" is no longer recommended
+  while an issue is unfixed or unposted.
+- **A clearer pr-review report.** The verdict comes first. Findings are grouped
+  under Blocking, Issues, Questions, and Suggestions & nits, and each one is its
+  own block: where (file, line, function), the problem, the fix, and a
+  confidence score. Explanatory and mentoring tones add the impact and a
+  suggestion block; mentoring also names the skill that applies.
+
 ### Fixed
 
 - **The commit gate no longer lets `git commit -a` through unaudited.** The

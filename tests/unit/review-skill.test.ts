@@ -116,15 +116,17 @@ describe('pr-review procedure (both bodies)', () => {
       const labels = [
         '`issue (blocking):`',
         '`issue:`',
-        '`suggestion:`',
         '`question:`',
+        '`suggestion:`',
         '`nitpick:`',
       ];
       const at = labels.map((l) => body.indexOf(`. ${l}`));
       expect(at.every((i) => i >= 0)).toBe(true);
       expect([...at].sort((x, y) => x - y)).toEqual(at);
-      expect(body).toContain('`suggestion:` only with Code improvements.');
-      expect(body).toContain('`nitpick:` only with Nitpicks.');
+      expect(body).toContain(
+        'with Code improvements, or a skill break the codebase already makes often.',
+      );
+      expect(body).toContain('`nitpick:` under **Suggestions & nits**: only with Nitpicks.');
       expect(body).toContain('- 80 or more: report it.');
       expect(body).toContain('- 60 to 79: write it as `question:`.');
       expect(body).toContain('Number the findings straight through.');
@@ -179,7 +181,15 @@ describe('pr-review questions and host CLI', () => {
 
   it('offers four actions, commenting only for a remote PR / MR', () => {
     const next = step(staticBody(FULL), 'Ask what next');
-    expect(next).toContain('- Done (Recommended).');
+    expect(next).toContain(
+      '- Done. Recommended only when there is no `issue (blocking)` or `issue`. Otherwise recommend Fix issues in author mode, or Comment on the PR / MR in reviewer mode.',
+    );
+    expect(next).toContain('say first: "N issues not fixed or posted."');
+    const local = step(
+      staticBody({ ...FULL, reviewTargets: ['local', 'branch'] }),
+      'Ask what next',
+    );
+    expect(local).toContain('Otherwise recommend Fix issues in author mode.');
     expect(next).toContain('- Fix issues. Author mode only.');
     expect(next).toContain('- Comment on the PR / MR. Only when the target is a PR / MR number');
     expect(next).toContain('- Inline comments to paste.');
@@ -271,7 +281,81 @@ describe('pr-review size', () => {
       reviewChecklist: 'one; two; three',
     };
     a[HOOK_PLAN_KEY] = planHooks(a);
-    // ~3.2K tokens at 4 chars a token.
-    expect(staticBody(a).length).toBeLessThan(13_000);
+    // ~4K tokens at 4 chars a token.
+    expect(staticBody(a).length).toBeLessThan(16_000);
+  });
+});
+
+describe('pr-review scope, severity, and format', () => {
+  it('reads touched functions and reports pre-existing problems there', () => {
+    for (const body of bodies(FULL)) {
+      expect(body).toContain(
+        'Read the whole function around each change, not only the diff lines.',
+      );
+      expect(body).toContain('outside the functions it touches.');
+      expect(body).not.toContain('Report problems on unchanged lines');
+    }
+  });
+
+  it('blocks one-way doors and lets no concrete failure become a suggestion', () => {
+    for (const body of bodies(FULL)) {
+      expect(body).toContain('- One-way doors: a change that makes a delete, a payment');
+      expect(body).toContain('in old code the change makes reachable');
+      expect(body).toContain('is at least `issue:`. Never write it as a suggestion or a nitpick.');
+      expect(body).toContain('a skill break the codebase already makes often');
+    }
+  });
+
+  it('checks claims, behavior changes, conditions, and create / update parity', () => {
+    for (const body of bodies(FULL)) {
+      expect(body).toContain(
+        'Check each claim in it, such as "fixes error X", with read-only reads',
+      );
+      expect(body).toContain('list every runtime behavior change');
+      expect(body).toContain(
+        'compare the old and new result for null or missing, 0, empty string, and false',
+      );
+      expect(body).toContain('both write the same fields');
+      expect(body).toContain('A mock does only what the real dependency can do');
+      expect(body).toContain('review the lockfile too');
+    }
+  });
+
+  it('checks ownership, status codes, and mass assignment only with the stack that needs them', () => {
+    const full = staticBody(FULL);
+    expect(full).toContain('New and touched routes and handlers check authentication');
+    expect(full).toContain('401 only for a missing or invalid session');
+    expect(full).toContain('A request body never goes whole into a create or update.');
+    const frontend = staticBody({ ...contexts.tsFrontend, reviewSkill: true });
+    expect(frontend).not.toContain('Values written to the database fit the column');
+  });
+
+  it('shows every issue and question, and only caps suggestions and nitpicks', () => {
+    const report = step(staticBody(FULL), 'Report');
+    expect(report).toContain('Show every `issue (blocking)`, `issue`, and `question`.');
+    expect(report).toContain('Show at most 10 suggestions and nitpicks');
+    expect(report).not.toContain('Show at most 10 findings');
+    // The verdict comes before the findings.
+    expect(report.indexOf('Verdict:')).toBeLessThan(report.indexOf('**Blocking**'));
+  });
+
+  it('writes each finding as a block whose parts depend on the tone', () => {
+    const report = (reviewTone?: string): string =>
+      step(staticBody({ ...FULL, reviewTone }), 'Report');
+    for (const tone of [undefined, 'terse', 'explanatory', 'mentoring']) {
+      const r = report(tone);
+      for (const part of [
+        '### <n>. <label> <short title>',
+        '**Where:** path:line',
+        '**Problem:**',
+        '**Fix:**',
+        '**Confidence:**',
+      ])
+        expect(r).toContain(part);
+    }
+    expect(report('terse')).not.toContain('**Impact:**');
+    expect(report('explanatory')).toContain('**Impact:**');
+    expect(report('explanatory')).not.toContain('**See:**');
+    expect(report('mentoring')).toContain('**See:**');
   });
 });
