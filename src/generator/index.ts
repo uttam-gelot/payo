@@ -46,7 +46,7 @@ import { createSkillShims, shimRootsForTools } from './shims';
 import { readsNatively } from './native';
 import { emitHooks } from './hooks';
 import { ownershipBlock, sharedFactsBlock } from './shared';
-import { HOOK_PLAN_KEY, hookPlanFrom, planHooks } from './hookplan';
+import { HOOK_PLAN_KEY, hookPlanFrom, planHooks, type HookPlan } from './hookplan';
 
 export { resolveContained };
 
@@ -206,6 +206,7 @@ function runStatic(
   answers: Answers,
   sections: RuleSection[],
   hooks: GenerateHooks,
+  resume?: ResumeStore,
 ): GenerationResult {
   const specs = selectSkills(answers);
   hooks.onStart?.('static', provider.displayName, specs.length + 1);
@@ -216,7 +217,17 @@ function runStatic(
   }));
   const files = [writeAgentsEntrypoint(sections, index)];
   if (wantsClaudeShim(answers)) files.push(writeClaudeShim());
-  for (const s of specs) files.push(writeStaticSkill(s, staticSkillBody(s, answers)));
+  for (const s of specs) {
+    // A skill kept from an earlier run (resume, or Update keeping an unchanged
+    // or edited skill) is left as it is on disk.
+    const rel = skillPath(s.id);
+    if (resume?.done.has(s.id) && wroteFile(rel)) {
+      hooks.onSkillSkip?.(s.title);
+      files.push(rel);
+    } else {
+      files.push(writeStaticSkill(s, staticSkillBody(s, answers)));
+    }
+  }
   for (const shim of createSkillShims(
     specs.map((s) => s.id),
     skillShimTools(answers),
@@ -466,7 +477,7 @@ async function runUniversal(
 }
 
 /** The provider Strategy for the collected answers (custom tools ⇒ generic). */
-function providerFor(answers: Answers): AiProvider {
+export function providerFor(answers: Answers): AiProvider {
   const aiTool: AiTool | undefined =
     typeof answers.aiTool === 'string' ? answers.aiTool : undefined;
   return getProvider(aiTool) ?? getProvider('other')!;
@@ -563,6 +574,55 @@ export function backupFiles(relPaths: string[]): string[] {
   return backups;
 }
 
+/** What a skill's prompt is made of, split by whether other skills share it. */
+export interface SkillPromptParts {
+  /** Skill id → the parts only that skill gets: task, own sections, static body, description. */
+  specific: Map<string, string>;
+  /** The context every skill gets: grounding sections, provider guidance, shared facts. */
+  shared: string;
+}
+
+/**
+ * The prompt parts each selected skill would be generated from with these
+ * answers. Built from the same pieces `generate` uses (hook plan, scoped rule
+ * sections, shared facts), but runs nothing and writes nothing. Used to work
+ * out which answers each skill depends on (see ./inputs). Pass the plan the
+ * run acted on: once hooks are written, a fresh plan reads differently.
+ */
+export function skillPromptParts(
+  answers: Answers,
+  cwd: string = process.cwd(),
+  plan: HookPlan = planHooks(answers, cwd),
+): SkillPromptParts {
+  const planned: Answers = { ...answers, [HOOK_PLAN_KEY]: plan };
+  const sections = buildBaseRules(planned);
+  let guidanceTitles: ReadonlySet<string>;
+  try {
+    guidanceTitles = new Set(resolveGuidance(planned).map((s) => s.title));
+  } catch {
+    guidanceTitles = new Set();
+  }
+  const common = (t: string): boolean => GROUNDING_TITLES.has(t) || guidanceTitles.has(t);
+  const specific = new Map<string, string>();
+  for (const s of selectSkills(planned)) {
+    const own = sectionsFor(s, sections, guidanceTitles).filter((x) => !common(x.title));
+    specific.set(
+      s.id,
+      [
+        s.description,
+        ...own.map((x) => `## ${x.title}\n${x.body}`),
+        s.buildPrompt(planned),
+        s.staticBody?.(planned) ?? '',
+      ].join('\n\n'),
+    );
+  }
+  const shared = [
+    ...sections.filter((x) => common(x.title)).map((x) => `## ${x.title}\n${x.body}`),
+    sharedFactsBlock(planned),
+  ].join('\n\n');
+  return { specific, shared };
+}
+
 export async function generate(
   answers: Answers,
   hooks: GenerateHooks = {},
@@ -586,7 +646,7 @@ export async function generate(
     }
   }
 
-  return withHooks(runStatic(provider, planned, sections, hooks), planned);
+  return withHooks(runStatic(provider, planned, sections, hooks, resume), planned);
 }
 
 /**

@@ -23,6 +23,15 @@ describe('parseArgs', () => {
     expect(parseArgs(['init'])).toEqual({ unknown: 'init' });
   });
 
+  it('recognizes the doctor subcommand and its --json flag', () => {
+    expect(parseArgs(['doctor'])).toEqual({ doctor: { json: false } });
+    expect(parseArgs(['doctor', '--json'])).toEqual({ doctor: { json: true } });
+  });
+
+  it('rejects an unknown doctor flag', () => {
+    expect(parseArgs(['doctor', '--fix'])).toEqual({ unknown: '--fix' });
+  });
+
   it('reports the first argument when several are passed', () => {
     expect(parseArgs(['--nope', '--version'])).toEqual({ unknown: '--nope' });
   });
