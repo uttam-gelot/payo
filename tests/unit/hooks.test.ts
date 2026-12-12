@@ -472,10 +472,18 @@ describe('mergeLefthook', () => {
     expect(merged).toContain('payo-secret-scan:');
   });
 
-  it('is a no-op when the payo marker is already present', () => {
+  it('is a no-op when the payo entry already runs the current command', () => {
     const already =
-      'pre-push:\n  commands:\n    payo-secret-scan:\n      run: x  # payo:payo-secret-scan\n';
+      'pre-push:\n  commands:\n    payo-secret-scan:\n      run: gitleaks detect --redact  # payo:payo-secret-scan\n';
     expect(mergeLefthook(already, check)).toBe(already);
+  });
+
+  it('replaces a payo entry whose command changed', () => {
+    const stale =
+      'pre-push:\n  commands:\n    payo-secret-scan:\n      run: x  # payo:payo-secret-scan\n';
+    expect(mergeLefthook(stale, check)).toBe(
+      'pre-push:\n  commands:\n    payo-secret-scan:\n      run: gitleaks detect --redact  # payo:payo-secret-scan\n',
+    );
   });
 
   it('adds a newly enabled check to a config Payo already wrote', () => {

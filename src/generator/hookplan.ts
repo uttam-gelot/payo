@@ -61,6 +61,12 @@ export interface HookPlan {
   deferred: PlannedCheck[];
   /** True when Payo writes no hook config at all for this repo. */
   readOnly: boolean;
+  /**
+   * True when the existing config already holds Payo entries and Payo keeps
+   * them in step: the writer removes the marked entries that `write` no longer
+   * holds, even when `write` is empty.
+   */
+  managed?: boolean;
 }
 
 export const EMPTY_PLAN: HookPlan = {
@@ -225,6 +231,7 @@ function recordedHooks(a: Answers): DetectedHooks | null {
     runner: r.runner as HookRunner,
     configPath: r.configPath,
     coverage: normalizeCoverage(r.coverage),
+    ...(r.payoManaged === true ? { payoManaged: true } : {}),
   };
 }
 
@@ -262,7 +269,14 @@ export function planHooks(a: Answers, cwd: string = process.cwd()): HookPlan {
 
   // A repo's hook setup is a deliberate choice, so Payo touches it only on an
   // explicit `merge`. Anything else — including no answer at all — leaves it be.
-  const merge = a.hookPolicy === 'merge' && WRITABLE_RUNNERS.has(existing.runner);
+  // The exception is a config that already holds Payo entries: an earlier run
+  // was allowed to write there, so Payo keeps its own entries current unless
+  // this run explicitly says leave.
+  const managed =
+    existing.payoManaged === true &&
+    a.hookPolicy !== 'leave' &&
+    WRITABLE_RUNNERS.has(existing.runner);
+  const merge = managed || (a.hookPolicy === 'merge' && WRITABLE_RUNNERS.has(existing.runner));
   const write: PlannedCheck[] = [];
   const covered: PlannedCheck[] = [];
   const deferred: PlannedCheck[] = [];
@@ -287,7 +301,8 @@ export function planHooks(a: Answers, cwd: string = process.cwd()): HookPlan {
     write,
     covered,
     deferred,
-    readOnly: write.length === 0,
+    readOnly: write.length === 0 && !managed,
+    ...(managed ? { managed: true } : {}),
   };
 }
 
@@ -302,6 +317,8 @@ export function hasUnaddressedHookWork(a: Answers): boolean {
   // question is asked must depend on the interview, not on the process's cwd.
   const existing = recordedHooks(a);
   if (!existing || !WRITABLE_RUNNERS.has(existing.runner)) return false;
+  // Payo already writes to this config, so there is nothing to ask.
+  if (existing.payoManaged === true) return false;
   return desiredChecks(a).some((c) => !coversCapability(existing.coverage, c.capability));
 }
 

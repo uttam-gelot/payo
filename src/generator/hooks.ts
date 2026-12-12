@@ -14,8 +14,10 @@
  *    (change-audit). Windsurf's hook is block-only (no reason reaches the agent),
  *    so it — like tools with no hook at all — is covered by the mechanical floor.
  *
- * Every edit is idempotent: a `payo:` marker in each block lets a re-run detect
- * its own prior output and skip, so running Payo twice adds nothing.
+ * Every Payo-written entry carries a `payo:` marker. A re-run removes its own
+ * marked entries and writes the current checks in their place, so a changed
+ * command is updated, a dropped check is deleted, and running Payo twice with
+ * the same answers changes nothing. Unmarked lines are never touched.
  */
 import fs from 'fs';
 import path from 'path';
@@ -33,9 +35,13 @@ import {
 } from './hookplan';
 import type { HookRunner } from '../detect/hooks';
 import { pmAddDev, pmExec } from '../stack/commands';
-
-/** Marker that tags every Payo-written hook block, for idempotent re-runs. */
-const MARK = 'payo:';
+import {
+  PAYO_MARK as MARK,
+  stripLefthook,
+  pruneLefthook,
+  stripShell,
+  stripPreCommit,
+} from '../hookmarks';
 
 /**
  * A mechanical check: a command that hard-blocks the given git stage on failure.
@@ -119,19 +125,19 @@ function renderLefthook(checks: Check[]): string {
 }
 
 /**
- * Insert Payo's commands into an existing `lefthook.yml` text under each stage's
- * `commands:` map (adding the stage block when absent). Line-oriented so it does
- * not need a YAML parser; idempotent via the `payo:` marker.
+ * Write Payo's commands into an existing `lefthook.yml` text under each stage's
+ * `commands:` map (adding the stage block when absent). Payo's earlier entries
+ * are removed first, so the result holds exactly `checks`, and a stage or
+ * `commands:` map that only held Payo entries goes when it ends up empty.
+ * Line-oriented so it does not need a YAML parser.
  */
 export function mergeLefthook(text: string, checks: Check[]): string {
-  // Per-check, not per-file: a config we wrote earlier must still be able to
-  // receive a check the user enabled later.
-  const pending = checks.filter((c) => !text.includes(`${MARK}${c.name}`));
-  if (pending.length === 0) return text; // every check already ours — no-op
-  let out = text.endsWith('\n') || text === '' ? text : text + '\n';
+  const stripped = stripLefthook(text);
+  let out = stripped.text;
+  if (checks.length > 0 && !out.endsWith('\n') && out !== '') out += '\n';
   const stages: Check['stage'][] = ['pre-commit', 'pre-push'];
   for (const stage of stages) {
-    const items = pending.filter((c) => c.stage === stage);
+    const items = checks.filter((c) => c.stage === stage);
     if (items.length === 0) continue;
     const entries = items
       .map((c) => `    ${c.name}:\n      run: ${c.run}  # ${MARK}${c.name}`)
@@ -158,7 +164,9 @@ export function mergeLefthook(text: string, checks: Check[]): string {
     }
     out = lines.join('\n');
   }
-  return out.endsWith('\n') ? out : out + '\n';
+  out = pruneLefthook(out, stripped.stages);
+  if (out === text) return text;
+  return out.endsWith('\n') || out === '' ? out : out + '\n';
 }
 
 /**
@@ -174,12 +182,15 @@ export function mergeLefthook(text: string, checks: Check[]): string {
  * existing semantics.
  */
 function appendShellHook(absPath: string, checks: Check[], banner?: string): boolean {
-  const existing = fs.existsSync(absPath) ? fs.readFileSync(absPath, 'utf8') : '';
-  const pending = checks.filter((c) => !existing.includes(`${MARK}${c.name}`));
-  if (pending.length === 0) return false;
-  const lines = pending.map((c) => `${c.run} || exit 1  # ${MARK}${c.name}`).join('\n');
-  const header = existing ? '' : `#!/usr/bin/env sh\n${banner ?? ''}`;
-  const body = `${header}${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${lines}\n`;
+  const current = fs.existsSync(absPath) ? fs.readFileSync(absPath, 'utf8') : '';
+  if (!current && checks.length === 0) return false;
+  // Payo's earlier lines go first, so the file ends up with exactly `checks`.
+  const existing = stripShell(current);
+  const lines = checks.map((c) => `${c.run} || exit 1  # ${MARK}${c.name}\n`).join('');
+  const header = current ? '' : `#!/usr/bin/env sh\n${banner ?? ''}`;
+  const sep = existing && lines && !existing.endsWith('\n') ? '\n' : '';
+  const body = `${header}${existing}${sep}${lines}`;
+  if (body === current) return false;
   writeFileAtomic(absPath, body);
   try {
     fs.chmodSync(absPath, 0o755);
@@ -192,12 +203,19 @@ function appendShellHook(absPath: string, checks: Check[], banner?: string): boo
 /**
  * Append a marked `repo: local` entry to a `.pre-commit-config.yaml`, creating
  * the file (banner and `repos:` key included) when the repo has none yet.
+ * Payo's earlier entries are removed first, so the file ends up with exactly
+ * `checks`.
  */
 function appendPreCommit(absPath: string, checks: Check[], fresh: boolean): boolean {
-  const existing = fresh ? '' : fs.readFileSync(absPath, 'utf8');
-  const pending = checks.filter((c) => !existing.includes(`${MARK}${c.name}`));
-  if (pending.length === 0) return false;
-  const hooks = pending
+  if (fresh && checks.length === 0) return false;
+  const current = fresh ? '' : fs.readFileSync(absPath, 'utf8');
+  const existing = stripPreCommit(current);
+  if (checks.length === 0) {
+    if (existing === current) return false;
+    writeFileAtomic(absPath, existing);
+    return true;
+  }
+  const hooks = checks
     .map(
       (c) =>
         `      - id: ${c.name}  # ${MARK}${c.name}\n` +
@@ -211,6 +229,7 @@ function appendPreCommit(absPath: string, checks: Check[], fresh: boolean): bool
   const entry = `  - repo: local\n    hooks:\n${hooks}\n`;
   const head = fresh ? `${SETUP_BANNER['pre-commit']}\nrepos:\n` : existing;
   const body = head.endsWith('\n') ? head + entry : head + '\n' + entry;
+  if (body === current) return false;
   writeFileAtomic(absPath, body);
   return true;
 }
@@ -226,7 +245,9 @@ function appendPreCommit(absPath: string, checks: Check[], fresh: boolean): bool
  */
 function emitMechanical(plan: HookPlan, a: Answers): string[] {
   const checks = plan.write;
-  if (checks.length === 0) return [];
+  // A config that already holds Payo entries is still visited with no checks to
+  // write, so the entries no longer planned are removed.
+  if (checks.length === 0 && !plan.managed) return [];
 
   switch (plan.runner) {
     case 'lefthook': {
@@ -249,7 +270,7 @@ function emitMechanical(plan: HookPlan, a: Answers): string[] {
       for (const stage of ['pre-commit', 'pre-push'] as const) {
         const rel = path.join(base, stage);
         const staged = checks.filter((c) => c.stage === stage);
-        if (staged.length === 0) continue;
+        if (staged.length === 0 && !plan.managed) continue;
         // A native hooksPath may point outside cwd; keep writes contained to the
         // project unless it is explicitly absolute.
         const abs = path.isAbsolute(base) ? path.join(base, stage) : resolveContained(rel);

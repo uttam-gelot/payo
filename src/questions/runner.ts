@@ -236,7 +236,12 @@ interface DetectionLike {
   answers: Record<string, unknown>;
   secondary?: string[];
   packages?: { path: string; language?: string }[];
-  hooks?: { runner: string; configPath: string; coverage: Record<string, string[]> };
+  hooks?: {
+    runner: string;
+    configPath: string;
+    coverage: Record<string, string[]>;
+    payoManaged?: boolean;
+  };
 }
 
 /** Human wording for a detected hook capability. */
@@ -252,7 +257,9 @@ function hookSummaryLine(hooks: NonNullable<DetectionLike['hooks']>): string {
   const stages = Object.entries(hooks.coverage)
     .filter(([, caps]) => caps.length > 0)
     .map(([stage, caps]) => `${stage}: ${caps.map((c) => CAPABILITY_LABEL[c] ?? c).join(', ')}`);
-  const what = stages.length > 0 ? stages.join('; ') : 'no recognised checks';
+  let what = stages.length > 0 ? stages.join('; ') : 'no recognised checks';
+  // Payo's own entries are left out of the coverage above; say they are there.
+  if (hooks.payoManaged) what += ', plus Payo checks (kept in sync)';
   return `• ${'Git hooks'.padEnd(16)} ${hooks.runner} (${hooks.configPath}) — ${what}`;
 }
 
@@ -364,6 +371,23 @@ export async function confirmLegacyCleanup(files: string[]): Promise<boolean> {
   const more = files.length > 3 ? ` and ${files.length - 3} more` : '';
   const value = await confirm({
     message: `Remove legacy config now replaced by the universal layout (${shown}${more})?`,
+    initialValue: false,
+  });
+  guardCancel(value);
+  return value;
+}
+
+/**
+ * Offer to delete skills an earlier Payo run generated that this run did not
+ * select. Default off: the files may hold the developer's own edits.
+ */
+export async function confirmLeftoverSkills(ids: string[]): Promise<boolean> {
+  const shown = ids.slice(0, 3).join(', ');
+  const more = ids.length > 3 ? ` and ${ids.length - 3} more` : '';
+  const value = await confirm({
+    message:
+      `Remove ${ids.length === 1 ? 'a skill' : `${ids.length} skills`} an earlier Payo run ` +
+      `generated that you did not select this time (${shown}${more})?`,
     initialValue: false,
   });
   guardCancel(value);

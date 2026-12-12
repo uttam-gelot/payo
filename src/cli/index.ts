@@ -16,6 +16,7 @@ import {
   confirmContinueWithoutAgent,
   confirmOverwrite,
   confirmLegacyCleanup,
+  confirmLeftoverSkills,
   confirmStartMode,
   confirmDetectionDepth,
   confirmSkillSelection,
@@ -23,6 +24,7 @@ import {
   runQuestion,
 } from '../questions/runner';
 import { findLegacyArtifacts, removeLegacyArtifacts } from '../generator/legacy';
+import { findLeftoverSkills, removeLeftoverSkills } from '../generator/leftover';
 import { selectSkills } from '../generator/skills';
 import { zedShadowWarnings } from '../generator/zed';
 import { detectStack } from '../detect/index';
@@ -524,6 +526,17 @@ export async function run(): Promise<void> {
     const removed = removeLegacyArtifacts(legacy);
     if (removed.length > 0) {
       note(removed.map((f) => `• ${f}`).join('\n'), 'Removed legacy config');
+    }
+  }
+
+  // Offer to remove skills an earlier run generated that this run did not
+  // select; tools would keep loading them otherwise. Only Payo-marked skills
+  // are listed, and nothing is deleted unless the user says yes.
+  const leftover = findLeftoverSkills(selectSkills(answers).map((s) => s.id));
+  if (leftover.length > 0 && (await confirmLeftoverSkills(leftover))) {
+    const removed = removeLeftoverSkills(leftover);
+    if (removed.length > 0) {
+      note(removed.map((f) => `• ${f}`).join('\n'), 'Removed skills no longer selected');
     }
   }
 

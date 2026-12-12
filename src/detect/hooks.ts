@@ -13,6 +13,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { hasPayoEntries, stripLefthook, stripPreCommit, stripShell } from '../hookmarks';
 
 export type HookRunner = 'lefthook' | 'husky' | 'pre-commit' | 'simple-git-hooks' | 'native';
 
@@ -40,8 +41,13 @@ export interface DetectedHookRunner {
 }
 
 export interface DetectedHooks extends DetectedHookRunner {
-  /** The capabilities each stage of this runner already covers. */
+  /** The capabilities each stage of this runner already covers, Payo's own entries left out. */
   coverage: HookCoverage;
+  /**
+   * True when the config already holds Payo-marked entries from an earlier run.
+   * Payo then keeps those entries in step with the current answers.
+   */
+  payoManaged?: boolean;
 }
 
 /**
@@ -228,8 +234,11 @@ function simpleGitHooksMap(cwd: string, configPath: string): Record<string, unkn
   }
 }
 
-/** The hook text this runner runs at each stage. */
-function stageText(cwd: string, detected: DetectedHookRunner): Record<HookStage, string> {
+/**
+ * The hook text this runner runs at each stage, raw. `stageText` is the same
+ * text with Payo's own entries removed.
+ */
+function rawStageText(cwd: string, detected: DetectedHookRunner): Record<HookStage, string> {
   const { runner, configPath } = detected;
   const abs = (rel: string): string => (path.isAbsolute(rel) ? rel : path.join(cwd, rel));
 
@@ -264,6 +273,24 @@ function stageText(cwd: string, detected: DetectedHookRunner): Record<HookStage,
   }
 }
 
+/**
+ * Stage text without Payo's own entries. Payo's earlier output is not the
+ * developer's coverage: counting it would keep a re-run from ever updating it.
+ */
+function withoutPayo(runner: HookRunner, text: string): string {
+  switch (runner) {
+    case 'lefthook':
+      return stripLefthook(text).text;
+    case 'pre-commit':
+      return stripPreCommit(text);
+    case 'husky':
+    case 'native':
+      return stripShell(text);
+    case 'simple-git-hooks':
+      return text;
+  }
+}
+
 /** An empty coverage map (nothing runs at either stage). */
 export const emptyCoverage = (): HookCoverage => ({ 'pre-commit': [], 'pre-push': [] });
 
@@ -276,10 +303,12 @@ export const emptyCoverage = (): HookCoverage => ({ 'pre-commit': [], 'pre-push'
 export function detectHooks(cwd: string = process.cwd()): DetectedHooks | null {
   const detected = detectHookRunner(cwd);
   if (!detected) return null;
-  const text = stageText(cwd, detected);
+  const raw = rawStageText(cwd, detected);
   const coverage = emptyCoverage();
-  for (const stage of HOOK_STAGES) coverage[stage] = capabilitiesIn(text[stage]);
-  return { ...detected, coverage };
+  for (const stage of HOOK_STAGES)
+    coverage[stage] = capabilitiesIn(withoutPayo(detected.runner, raw[stage]));
+  const payoManaged = HOOK_STAGES.some((s) => hasPayoEntries(raw[s]));
+  return payoManaged ? { ...detected, coverage, payoManaged } : { ...detected, coverage };
 }
 
 /** True when `coverage` runs `cap` at any stage. */
