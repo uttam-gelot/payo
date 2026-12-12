@@ -20,3 +20,8 @@ commit_args = ""
 filename = "package.json"
 search = "\"version\": \"{current_version}\""
 replace = "\"version\": \"{new_version}\""
+
+[[tool.bumpversion.files]]
+filename = "docs/index.html"
+search = "\"softwareVersion\": \"{current_version}\""
+replace = "\"softwareVersion\": \"{new_version}\""

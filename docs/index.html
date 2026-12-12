@@ -51,7 +51,7 @@
     "url": "https://payo.uttamgelot.com/",
     "image": "https://payo.uttamgelot.com/og.png",
     "downloadUrl": "https://www.npmjs.com/package/@uge/payo",
-    "softwareVersion": "2.4.0",
+    "softwareVersion": "2.6.0",
     "license": "https://opensource.org/licenses/MIT",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
   }
@@ -96,7 +96,12 @@
       {
         "@type": "Question",
         "name": "Does Payo work on an existing project?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo detects your stack from what's already in the repo — manifests like package.json, pyproject.toml, go.mod, Cargo.toml, composer.json, *.csproj, pom.xml, build.gradle and Gemfile, plus lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose Detect everything and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo detects your stack from what's already in the repo — manifests like package.json, pyproject.toml, go.mod, Cargo.toml, composer.json, *.csproj, pom.xml, build.gradle and Gemfile, plus lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose Detect everything and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating. Run Payo again later and it offers Update, Change answers, Add or remove skills, or Start over; Update regenerates only the skills whose inputs changed and keeps the ones you edited." }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I know when my skills are out of date?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Run payo doctor. Each Payo run saves .agents/payo.json with your answers, what detection found, a hash of each generated file, and which answers each skill depends on. Doctor compares the project with that record and changes nothing. It reports a generated skill that is missing, a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills that depend on it, Payo hook checks removed from your hook config or a new hook runner, skills you edited, a newer Payo version, and skills the new version can add. It never flags a skill you wrote yourself. After the report it offers a detailed check: your agent reads the skills and the code and reports guidance that no longer matches. payo doctor --json prints the findings for scripts and CI, and the command exits 1 when a generated skill is missing. Every fix is the same: run payo and pick Update." }
       },
       {
         "@type": "Question",
@@ -106,7 +111,7 @@
       {
         "@type": "Question",
         "name": "Can Payo audit my changes against the project rules?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes, optionally. Payo can add a change-audit skill: opt in during the questionnaire and choose when it runs — before every commit or before pushing. At that point your AI assistant reads the pending change, picks only the relevant project skills, and reports anything that conflicts before you commit or push. To make sure it actually fires, Payo also writes a native pre-tool hook for Claude, Cursor, Copilot, Codex, and Antigravity: it denies the git commit or git push with an instruction back to the agent — a confirm prompt would simply be approved and the audit skipped — and keeps the gate shut until the change-audit skill records a pass for that exact change. The receipt lives inside .git/, so it is never committed, and a later commit stales it and re-closes the gate. The generated AGENTS.md also tells the assistant to consult and follow the applicable skills before writing code." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes, optionally. Payo can add a change-audit skill: opt in during the questionnaire and choose when it runs — before every commit or before pushing. At that point your AI assistant reads the pending change, picks only the relevant project skills, and reports anything that conflicts before you commit or push. Pick the standard depth and it also checks the linked ticket's acceptance criteria, the callers of what you changed, stale references to old names, and existing helpers you could reuse. To make sure it actually fires, Payo also writes a native pre-tool hook for Claude, Cursor, Copilot, Codex, and Antigravity: it denies the git commit or git push with an instruction back to the agent — a confirm prompt would simply be approved and the audit skipped — and keeps the gate shut until the change-audit skill records a pass for that exact change. The receipt lives inside .git/, so it is never committed, and a later commit stales it and re-closes the gate. The generated AGENTS.md also tells the assistant to consult and follow the applicable skills before writing code." }
       },
       {
         "@type": "Question",
@@ -116,7 +121,7 @@
       {
         "@type": "Question",
         "name": "Does Payo add safety guardrails for databases and secrets?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo asks whether the assistant must get explicit confirmation before running destructive SQL or database migrations, and whether to add a gitleaks secret-scan convention that scans for leaked secrets before every push. Beyond the skills, Payo writes the hooks that enforce them: a git hook — in the runner you choose, Lefthook, Husky, pre-commit or plain .githooks scripts — that runs gitleaks, your test command, your linter and a format check at the stage you chose and hard-blocks the commit or push on failure, plus a native confirm prompt before destructive SQL for Claude, Cursor, Copilot, Codex, and Antigravity. If your repo already has hooks — lefthook, husky, pre-commit, simple-git-hooks or a committed .githooks directory — Payo reads what each stage already covers and leaves your setup untouched by default, asking before it merges anything. Payo writes the config and tells you the one command that activates it — lefthook install, npx husky, pre-commit install, or git config core.hooksPath .githooks; it installs no tools itself. Both guardrails are recommended on and applied in Detect everything." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo asks whether the assistant must get explicit confirmation before running destructive SQL or database migrations, and whether to add a gitleaks secret-scan convention that scans for leaked secrets before every push. Beyond the skills, Payo writes the hooks that enforce them: a git hook — in the runner you choose, Lefthook, Husky, pre-commit or plain .githooks scripts — that runs gitleaks, your test command, your linter and a format check at the stage you chose and hard-blocks the commit or push on failure, plus a native confirm prompt before destructive SQL for Claude, Cursor, Copilot, Codex, and Antigravity. If your repo already has hooks — lefthook, husky, pre-commit, simple-git-hooks or a committed .githooks directory — Payo reads what each stage already covers and leaves your setup untouched by default, asking before it merges anything. Every entry Payo writes carries a payo: marker, so a re-run updates its own checks and never touches your lines. Payo writes the config and tells you the one command that activates it — lefthook install, npx husky, pre-commit install, or git config core.hooksPath .githooks; it installs no tools itself. Both guardrails are recommended on and applied in Detect everything." }
       }
     ]
   }
@@ -212,6 +217,7 @@
     .sec-head { max-width: 74ch; margin: 0 0 40px; }
     h2 { font-size: 2rem; letter-spacing: -.03em; margin: 0 0 14px; font-weight: 720; }
     .sec-head p { margin: 0; color: var(--muted); font-size: 1.1rem; }
+    .sec-head p + p { margin-top: 16px; }
     p { margin: 0 0 16px; }
     .muted { color: var(--muted); }
     code { background: var(--sand-soft); color: var(--sand-deep); padding: 2px 7px; border-radius: 6px;
@@ -540,7 +546,7 @@
         </div>
         <div class="tool">
           <div class="name"><span class="num">7</span>Re-runnable, and yours alone</div>
-          <div class="body">Re-running never duplicates a hook or clobbers your config; an interrupted run resumes from <code>.payo/</code>. No backend, no account, no telemetry — with no agent CLI installed, nothing leaves your machine.</div>
+          <div class="body">Re-running updates only the hook entries Payo marked and never clobbers your config. <strong>Update</strong> regenerates only the skills whose inputs changed, and <code>payo doctor</code> tells you when that is due. An interrupted run resumes from <code>.payo/</code>. No backend, no account, no telemetry — with no agent CLI installed, nothing leaves your machine.</div>
         </div>
       </div>
       <figure class="shot">
@@ -568,6 +574,17 @@
           AI pass also reads your <code>README</code> and project docs to fill gaps — never overriding what detection
           found. You review a summary and tweak — no typing it all out.
         </p>
+        <p>
+          <strong>Keep it current.</strong> Each run saves <code>.agents/payo.json</code>: your answers, what
+          detection found, a hash of each generated file, and which answers each skill depends on. Payo
+          never commits it or adds it to <code>.gitignore</code>; that is your call. Run
+          <code>payo doctor</code> and it compares the project with that record without changing anything:
+          a generated skill that went missing, a test runner or ORM you switched (with the skills that
+          depend on it), hook checks removed from your config, skills you edited, and a newer Payo version.
+          Then it offers a detailed check where your agent reads the skills against the code.
+          Run <code>payo</code> again and pick <strong>Update</strong>: it regenerates only the skills whose
+          inputs changed and keeps the ones you edited.
+        </p>
       </div>
     </section>
 
@@ -593,6 +610,7 @@
             <li><b>Answer a short questionnaire.</b> <span>Questions adapt to your stack; most have sensible defaults.</span></li>
             <li><b>Get tailored guidance files.</b> <span>Rich AI-written docs when the tool's CLI is present, solid templates otherwise.</span></li>
             <li><b>Optional bootstrap prompt.</b> <span>A paste-ready prompt to scaffold a runnable project honoring the rules.</span></li>
+            <li><b>Stay current.</b> <span>payo doctor flags drift; payo again with Update regenerates only what changed.</span></li>
           </ol>
           <p class="stat">Understands <b>30 frameworks</b>, <b>29 ORMs</b>, and <b>17 databases</b> across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby — from a bank of <b>200+ stack-tailored questions</b>.</p>
         </div>
@@ -628,7 +646,11 @@
         </details>
         <details>
           <summary>Does Payo work on an existing project?</summary>
-          <p>Yes. Payo detects your stack from what's already in the repo — manifests (<code>package.json</code>, <code>pyproject.toml</code>, <code>go.mod</code>, <code>Cargo.toml</code>, <code>composer.json</code>, <code>*.csproj</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>Gemfile</code>), lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose <strong>Detect everything</strong> and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating.</p>
+          <p>Yes. Payo detects your stack from what's already in the repo — manifests (<code>package.json</code>, <code>pyproject.toml</code>, <code>go.mod</code>, <code>Cargo.toml</code>, <code>composer.json</code>, <code>*.csproj</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>Gemfile</code>), lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose <strong>Detect everything</strong> and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating. Run Payo again later and it offers <strong>Update</strong>, <strong>Change answers</strong>, <strong>Add or remove skills</strong>, or <strong>Start over</strong>; Update regenerates only the skills whose inputs changed and keeps the ones you edited.</p>
+        </details>
+        <details>
+          <summary>How do I know when my skills are out of date?</summary>
+          <p>Run <code>payo doctor</code>. Each Payo run saves <code>.agents/payo.json</code> with your answers, what detection found, a hash of each generated file, and which answers each skill depends on. Doctor compares the project with that record and <strong>changes nothing</strong>. It reports a generated skill that is missing, a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills that depend on it, Payo hook checks removed from your hook config or a new hook runner, skills you edited, a newer Payo version, and skills the new version can add. It never flags a skill you wrote yourself. After the report it offers a detailed check: your agent reads the skills and the code and reports guidance that no longer matches. <code>payo doctor --json</code> prints the findings for scripts and CI, and the command exits 1 when a generated skill is missing. Every fix is the same: run <code>payo</code> and pick <strong>Update</strong>.</p>
         </details>
         <details>
           <summary>Does Payo support monorepos?</summary>
@@ -636,7 +658,7 @@
         </details>
         <details>
           <summary>Can Payo audit my changes against the project rules?</summary>
-          <p>Yes, optionally. Opt into the <strong>change-audit</strong> skill during the questionnaire and pick when it runs — before every commit or before pushing. At that point your assistant reads the pending change, selects only the relevant project skills, and reports anything that conflicts. To make sure it fires, Payo also writes a native pre-tool hook for Claude, Cursor, Copilot, Codex, and Antigravity: it <strong>denies</strong> the <code>git commit</code> / <code>git push</code>, with an instruction back to the agent — a confirm prompt would just be approved and the audit skipped — and keeps the gate shut until the change-audit skill records a pass for <em>that exact change</em>. The receipt lives inside <code>.git/</code>, so it is never committed, and a later commit stales it and re-closes the gate. The generated <code>AGENTS.md</code> also tells the assistant to consult and follow the applicable skills before writing code.</p>
+          <p>Yes, optionally. Opt into the <strong>change-audit</strong> skill during the questionnaire and pick when it runs — before every commit or before pushing. At that point your assistant reads the pending change, selects only the relevant project skills, and reports anything that conflicts. Pick the <strong>standard</strong> depth and it also checks the linked ticket's acceptance criteria, the callers of what you changed, stale references to old names, and existing helpers you could reuse. To make sure it fires, Payo also writes a native pre-tool hook for Claude, Cursor, Copilot, Codex, and Antigravity: it <strong>denies</strong> the <code>git commit</code> / <code>git push</code>, with an instruction back to the agent — a confirm prompt would just be approved and the audit skipped — and keeps the gate shut until the change-audit skill records a pass for <em>that exact change</em>. The receipt lives inside <code>.git/</code>, so it is never committed, and a later commit stales it and re-closes the gate. The generated <code>AGENTS.md</code> also tells the assistant to consult and follow the applicable skills before writing code.</p>
         </details>
         <details>
           <summary>Can Payo review my code or a pull request?</summary>
@@ -644,7 +666,7 @@
         </details>
         <details>
           <summary>Does Payo add safety guardrails for databases and secrets?</summary>
-          <p>Yes. Payo asks whether the assistant must get explicit confirmation before running destructive SQL or database migrations, and whether to add a <strong>gitleaks</strong> secret-scan convention that scans for leaked secrets before every push. Beyond the skills, Payo writes the hooks that enforce them: a git hook — in the runner you choose: <code>lefthook</code>, <code>husky</code>, <code>pre-commit</code> or plain <code>.githooks/</code> — that runs gitleaks, your test command, your linter and a format check at the stage you chose and <strong>hard-blocks</strong> the commit or push on failure, plus a native confirm prompt before destructive SQL for Claude, Cursor, Copilot, Codex, and Antigravity. Already have hooks — lefthook, husky, pre-commit, simple-git-hooks or a committed <code>.githooks/</code>? Payo reads what each stage already covers and <strong>leaves your setup untouched by default</strong>, asking before it merges anything. Payo writes the config and tells you the one command that activates it (<code>lefthook install</code>, <code>npx husky</code>, <code>pre-commit install</code>, <code>git config core.hooksPath .githooks</code>); it installs no tools itself. Both are recommended on and applied in <strong>Detect everything</strong>.</p>
+          <p>Yes. Payo asks whether the assistant must get explicit confirmation before running destructive SQL or database migrations, and whether to add a <strong>gitleaks</strong> secret-scan convention that scans for leaked secrets before every push. Beyond the skills, Payo writes the hooks that enforce them: a git hook — in the runner you choose: <code>lefthook</code>, <code>husky</code>, <code>pre-commit</code> or plain <code>.githooks/</code> — that runs gitleaks, your test command, your linter and a format check at the stage you chose and <strong>hard-blocks</strong> the commit or push on failure, plus a native confirm prompt before destructive SQL for Claude, Cursor, Copilot, Codex, and Antigravity. Already have hooks — lefthook, husky, pre-commit, simple-git-hooks or a committed <code>.githooks/</code>? Payo reads what each stage already covers and <strong>leaves your setup untouched by default</strong>, asking before it merges anything. Every entry Payo writes carries a <code>payo:</code> marker, so a re-run updates its own checks and never touches your lines. Payo writes the config and tells you the one command that activates it (<code>lefthook install</code>, <code>npx husky</code>, <code>pre-commit install</code>, <code>git config core.hooksPath .githooks</code>); it installs no tools itself. Both are recommended on and applied in <strong>Detect everything</strong>.</p>
         </details>
         <details>
           <summary>Is Payo free and open source?</summary>

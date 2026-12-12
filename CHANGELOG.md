@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-12
+
 ### Added
 
 - **`payo doctor`.** It checks the project against what Payo generated: missing
@@ -14,20 +16,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skills that depend on them), removed hook checks, a new hook runner, edited
   skills and newer templates. It changes nothing. It exits 1 when a generated
   skill is missing, and `--json` prints the findings for scripts. After the
-  report it offers a detailed check by your agent.
+  report it offers a detailed check by your agent. (#77)
 - **A run record, `.agents/payo.json`.** Each finished run saves its answers,
   file hashes and the answers each skill depends on. Payo does not commit it or
-  add it to an ignore file.
+  add it to an ignore file. (#77)
 - **Re-run menu.** Running `payo` where a record exists offers Update, Change
   answers, Add or remove skills, or Start over. Update regenerates only the
-  skills whose inputs changed and keeps skills you edited.
+  skills whose inputs changed and keeps skills you edited. (#77)
+- **Payo offers to remove skills you deselected.** A skill an earlier run
+  generated stayed on disk after you deselected it, and tools kept loading it.
+  After generation Payo lists the Payo-generated skills you did not select this
+  time and asks whether to delete them with their `.claude` and `.windsurf`
+  shims. The answer defaults to no. Skills you wrote yourself are never listed.
+  (#76)
+
+### Changed
+
+- **Re-running Payo updates its own hook checks.** Before, Payo skipped any
+  check whose marker was already in the hook config, so a changed command stayed
+  stale and a check you turned off kept running. Payo now removes the entries it
+  marked and writes the checks this run plans, in lefthook, husky, pre-commit
+  and `.githooks/`. Lines it did not write are never touched. Payo's own
+  entries no longer count as checks the repo already runs, so a config that
+  holds them skips the hook-policy question. (#76)
+
+## [2.5.5] - 2026-12-10
+
+### Added
 
 - **A standard depth for the change-audit skill.** A new question asks how much
   the audit checks. Quick (the default) works as before. Standard also checks
   the linked ticket's acceptance criteria, the callers of each changed function
   or config value, stale references after a rename or tooling change, and
   existing helpers a new one copies. Each pass prints a `checked:` line, so a
-  skipped pass shows. Re-run Payo and pick Standard to get it.
+  skipped pass shows. Re-run Payo and pick Standard to get it. (#75)
 
 ### Changed
 
@@ -38,7 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-existing problems there when they are access control, a whole request body
   written to the database, a wrong status code, or a concrete failure. Security
   checks cover touched handlers (ownership, 401 vs 403, mass assignment), not
-  only new routes.
+  only new routes. (#75)
 - **New pr-review checks.** A change that makes a delete, a payment or an
   outbound message start to run, including old code it makes reachable, is
   blocking without a dry run or kill switch, a transaction or a way to resume,
@@ -47,38 +69,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks that create and update write the same fields, checks that mocks behave
   like the real dependency, checks batch jobs for failures hidden by the loop,
   and checks claims such as "fixes error X" with read-only reads. A lockfile is
-  reviewed when it is the whole change.
+  reviewed when it is the whole change. (#75)
 - **pr-review findings are labeled by impact.** A concrete failure is at least
   `issue:` whatever focus or level was picked. A skill rule the codebase already
   breaks often is a `suggestion:`. Every issue and question is shown; only
   suggestions and nitpicks are capped at 10. "Done" is no longer recommended
-  while an issue is unfixed or unposted.
+  while an issue is unfixed or unposted. (#75)
 - **A clearer pr-review report.** The verdict comes first. Findings are grouped
   under Blocking, Issues, Questions, and Suggestions & nits, and each one is its
   own block: where (file, line, function), the problem, the fix, and a
   confidence score. Explanatory and mentoring tones add the impact and a
-  suggestion block; mentoring also names the skill that applies.
+  suggestion block; mentoring also names the skill that applies. (#75)
+
+## [2.5.4] - 2026-12-05
 
 ### Fixed
 
-- **The commit gate no longer lets `git commit -a` through unaudited.** The
-  commit key is a hash of `git diff --staged`. With nothing staged, that is the
-  hash of empty input, so the skill audited an empty diff, recorded a pass, and
-  `git commit -am` then committed the unstaged edits. The receipt also stayed
-  valid for every later `-a` commit. The audit still reads the staged changes
-  only. The gate now steps aside when nothing is staged, and while the working
-  tree holds unstaged or untracked changes it denies the commit forms that
-  would carry them in: `-a`, `-i`, `-o`, `-p`, paths after `--`, and a
-  `git add` chained before the commit. The agent is told to stage, audit, then
-  run a plain `git commit`.
-- **Global git options no longer skip the gate.** `git -C <dir> commit`,
-  `git -c k=v push` and `git --no-pager commit` were not matched. They are now,
-  and the gate checks the repo that `-C <dir>` or a leading `cd <dir> &&`
-  points at. If it cannot resolve that path, it denies.
-- **A push chained after a commit stays blocked.** The push key is HEAD as it is
-  when the hook runs, so `git commit -am x && git push` pushed a commit the
-  audit never saw. A push chained after a command that moves HEAD is now denied
-  and the agent is told to push on its own.
 - **The SQL gate no longer asks about descriptions and commit messages.**
   Every gate grepped the tool's whole input, so a Bash description such as
   "Drop focus color change" asked about destructive SQL. Across 17,886 real
@@ -94,7 +100,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `redis-cli FLUSHALL`, `npm run db:reset` and others. The same scope fix
   applies to the commit and push gates, so a description that mentions
   `git push` no longer triggers the change-audit deny. Re-run Payo to update
-  an existing gate.
+  an existing gate. (#74)
+
+## [2.5.3] - 2026-11-29
+
+### Fixed
+
+- **The commit gate no longer lets `git commit -a` through unaudited.** The
+  commit key is a hash of `git diff --staged`. With nothing staged, that is the
+  hash of empty input, so the skill audited an empty diff, recorded a pass, and
+  `git commit -am` then committed the unstaged edits. The receipt also stayed
+  valid for every later `-a` commit. The audit still reads the staged changes
+  only. The gate now steps aside when nothing is staged, and while the working
+  tree holds unstaged or untracked changes it denies the commit forms that
+  would carry them in: `-a`, `-i`, `-o`, `-p`, paths after `--`, and a
+  `git add` chained before the commit. The agent is told to stage, audit, then
+  run a plain `git commit`. (#72)
+- **Global git options no longer skip the gate.** `git -C <dir> commit`,
+  `git -c k=v push` and `git --no-pager commit` were not matched. They are now,
+  and the gate checks the repo that `-C <dir>` or a leading `cd <dir> &&`
+  points at. If it cannot resolve that path, it denies. (#72)
+- **A push chained after a commit stays blocked.** The push key is HEAD as it is
+  when the hook runs, so `git commit -am x && git push` pushed a commit the
+  audit never saw. A push chained after a command that moves HEAD is now denied
+  and the agent is told to push on its own. (#72)
+
+## [2.5.2] - 2026-11-21
+
+### Fixed
+
+- **Generated skills no longer contradict each other or the answers.** Skills
+  are written by parallel agent runs, so they disagreed on the test runner,
+  error classes, auth guard names and API paths. Every skill prompt now carries
+  the fixed project decisions and a map of which skill owns each shared
+  concept. The class-sorting question no longer names the Prettier plugin on
+  Biome projects. AGENTS.md drops the password-hashing rule when an external
+  identity provider owns login, and says "blocks the push" or "blocks the
+  commit" to match the hook stage. Husky hints use the project's package
+  manager, and the secret-scan hook tells you to install gitleaks when it is
+  missing. (#71)
+
+## [2.5.1] - 2026-11-04
+
+### Changed
+
+- The npm package description, keywords and homepage now say what Payo writes
+  and point to the website. (#70)
 
 ## [2.5.0] - 2026-10-24
 
@@ -736,7 +787,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-existing `CLAUDE.md` can no longer be clobbered outside the overwrite
   prompt. (#28)
 
-[Unreleased]: https://github.com/uttam-gelot/payo/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/uttam-gelot/payo/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/uttam-gelot/payo/compare/v2.5.5...v2.6.0
+[2.5.5]: https://github.com/uttam-gelot/payo/compare/v2.5.4...v2.5.5
+[2.5.4]: https://github.com/uttam-gelot/payo/compare/v2.5.3...v2.5.4
+[2.5.3]: https://github.com/uttam-gelot/payo/compare/v2.5.2...v2.5.3
+[2.5.2]: https://github.com/uttam-gelot/payo/compare/v2.5.1...v2.5.2
+[2.5.1]: https://github.com/uttam-gelot/payo/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/uttam-gelot/payo/compare/v2.4.9...v2.5.0
 [2.4.9]: https://github.com/uttam-gelot/payo/compare/v2.4.8...v2.4.9
 [2.4.8]: https://github.com/uttam-gelot/payo/compare/v2.4.7...v2.4.8
