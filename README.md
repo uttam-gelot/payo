@@ -36,6 +36,7 @@ project's conventions instead of guessing.
 - [AI vs. template generation](#ai-vs-template-generation)
 - [Bootstrap prompt](#bootstrap-prompt)
 - [Resume anytime](#resume-anytime)
+- [Re-running Payo and `payo doctor`](#re-running-payo-and-payo-doctor)
 - [Roadmap](#roadmap)
 - [Requirements](#requirements)
 - [Run locally](#run-locally)
@@ -506,6 +507,37 @@ iterate with you until it runs.
 Interrupt a run and pick up where you left off. Payo saves your questionnaire
 answers and generation progress under `.payo/`; rerun and it resumes, only
 generating what's missing. Finished runs clean the directory up automatically.
+
+## Re-running Payo and `payo doctor`
+
+Each finished run saves `.agents/payo.json`. It records the answers, what
+detection found, a hash of each generated file, and which answers each skill
+depends on. Payo does not commit this file or add it to `.gitignore`. You
+decide whether to commit it, ignore it or delete it.
+
+**`payo doctor`** checks the project against that record without changing
+anything:
+
+- a skill Payo generated that is now missing (a problem; exit code 1)
+- a stack fact that detection now reports differently, such as a new test
+  runner, with the skills that depend on it
+- Payo's hook checks removed from the hook config, or a new hook runner
+- skills you edited, a newer Payo version, and skills this version can add
+
+Doctor never flags a skill you added yourself. After the report it offers a
+detailed check: your agent reads the skills and the code and reports guidance
+that no longer matches. `payo doctor --json` prints the findings for scripts and
+CI, and skips the agent check.
+
+**Running `payo` again** where a record exists offers four choices:
+
+- **Update** keeps your answers, takes in what detection now reports, and
+  regenerates only the skills whose inputs changed. Skills you edited are kept.
+  If you edited AGENTS.md, Payo saves a copy before rewriting it.
+- **Change answers** opens the review screen with your saved answers.
+- **Add or remove skills** asks for the skill set again and generates only the
+  new ones.
+- **Start over** asks every question again.
 
 ## Roadmap
 

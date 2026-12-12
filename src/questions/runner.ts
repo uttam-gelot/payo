@@ -441,13 +441,15 @@ type MultiselectPrompt = (opts: {
 export async function confirmSkillSelection(
   specs: SkillSpec[],
   ask: MultiselectPrompt = multiselect,
+  /** Ids to preselect; every skill when omitted. */
+  initial?: string[],
 ): Promise<string[]> {
   if (specs.length < 2) return specs.map((s) => s.id);
   const picked = await ask({
     message: 'Which skills should Payo generate?',
     options: specs.map((s) => ({ value: s.id, label: s.title, hint: s.description })),
     required: false,
-    initialValues: specs.map((s) => s.id),
+    initialValues: initial ?? specs.map((s) => s.id),
   });
   guardCancel(picked);
   return picked;

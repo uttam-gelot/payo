@@ -6,7 +6,12 @@
  */
 import pkg from '../../package.json';
 
-export type ArgAction = 'run' | 'version' | 'help' | { unknown: string };
+export type ArgAction =
+  | 'run'
+  | 'version'
+  | 'help'
+  | { doctor: { json: boolean } }
+  | { unknown: string };
 
 /** Decide what to do with `process.argv.slice(2)`. */
 export function parseArgs(argv: string[]): ArgAction {
@@ -14,6 +19,12 @@ export function parseArgs(argv: string[]): ArgAction {
   if (first === undefined) return 'run';
   if (first === '--version' || first === '-v') return 'version';
   if (first === '--help' || first === '-h') return 'help';
+  if (first === 'doctor') {
+    const rest = argv.slice(1);
+    const bad = rest.find((a) => a !== '--json');
+    if (bad !== undefined) return { unknown: bad };
+    return { doctor: { json: rest.includes('--json') } };
+  }
   return { unknown: first };
 }
 
@@ -27,6 +38,7 @@ export function helpText(): string {
     '',
     'Usage:',
     '  payo            Start the interactive questionnaire',
+    '  payo doctor     Check the generated files for drift (--json for machine output)',
     '  payo --version  Print the version and exit',
     '  payo --help     Show this help and exit',
     '',

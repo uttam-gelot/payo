@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`payo doctor`.** It checks the project against what Payo generated: missing
+  generated skills, stack facts detection now reports differently (and the
+  skills that depend on them), removed hook checks, a new hook runner, edited
+  skills and newer templates. It changes nothing. It exits 1 when a generated
+  skill is missing, and `--json` prints the findings for scripts. After the
+  report it offers a detailed check by your agent.
+- **A run record, `.agents/payo.json`.** Each finished run saves its answers,
+  file hashes and the answers each skill depends on. Payo does not commit it or
+  add it to an ignore file.
+- **Re-run menu.** Running `payo` where a record exists offers Update, Change
+  answers, Add or remove skills, or Start over. Update regenerates only the
+  skills whose inputs changed and keeps skills you edited.
+
 - **A standard depth for the change-audit skill.** A new question asks how much
   the audit checks. Quick (the default) works as before. Standard also checks
   the linked ticket's acceptance criteria, the callers of each changed function

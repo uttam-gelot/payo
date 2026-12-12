@@ -47,6 +47,28 @@ import { planHooks } from '../generator/hookplan';
 import { NATIVE_KEY, detectNative } from '../generator/native';
 import type { ResumeStore } from '../generator/types';
 import { printBanner } from './banner';
+import {
+  confirmRerunMode,
+  updatedAnswers,
+  changedKeys,
+  seedFromRecord,
+  initialSkills,
+  planRegeneration,
+  skillFileState,
+  type RerunMode,
+} from './rerun';
+import {
+  readRecord,
+  fileHash,
+  recordableAnswers,
+  RECORD_PATH,
+  type RunRecord,
+} from '../state/record';
+import { saveRunRecord } from '../state/save';
+import { show } from '../doctor/checks';
+import { AGENTS_ENTRYPOINT } from '../generator/universal';
+import pkg from '../../package.json';
+import fs from 'fs';
 
 /**
  * Clack's spinner erases the previous frame by re-wrapping the bare message, but
@@ -360,6 +382,40 @@ export async function run(): Promise<void> {
     session = existing ?? createSession();
   }
 
+  // --- Re-run in a project Payo already set up ---
+  // A run record means the questions were answered before: offer to update
+  // from it instead of asking everything again. Not on resume, which has its
+  // own answers.
+  let rerun: RerunMode | undefined;
+  let record: RunRecord | undefined;
+  if (session.answered.length === 0) {
+    const found = readRecord();
+    if (found.status === 'ok') {
+      const mode = await confirmRerunMode(found.record);
+      if (mode !== 'fresh') {
+        rerun = mode;
+        record = found.record;
+        const detection = detectStack(process.cwd());
+        const answers =
+          mode === 'update' ? updatedAnswers(record, detection.answers) : record.answers;
+        if (mode === 'update') {
+          const moved = changedKeys(record.answers, answers);
+          if (moved.length > 0) {
+            note(
+              moved
+                .map((k) => `• ${k}: ${answers[k] === undefined ? 'removed' : show(answers[k])}`)
+                .join('\n'),
+              'Taken from detection',
+            );
+          }
+        }
+        // Update keeps the skill set; the other modes ask for it again.
+        const selection = mode === 'update' ? Object.keys(record.skills) : undefined;
+        session = seedFromRecord(session, answers, detection.hooks, selection);
+      }
+    }
+  }
+
   // aiTool is always the first question, checked for real readiness (PATH +
   // a headless hello smoke test) before anything else is asked.
   const selected = await selectAiToolTracked(session);
@@ -382,7 +438,8 @@ export async function run(): Promise<void> {
   session = await runFlow(flow, session, { autoRecommendGates });
 
   // --- Review answers before generating (with inline edit) ---
-  session = await reviewAndEdit(flow, session);
+  // Update and "Add or remove skills" keep the saved answers as they are.
+  if (rerun !== 'update' && rerun !== 'skills') session = await reviewAndEdit(flow, session);
 
   // Mark the detect-everything path so the generator treats the existing code as
   // the source of truth — documenting the conventions actually present instead of
@@ -397,7 +454,13 @@ export async function run(): Promise<void> {
   // never write. Guarded by `answered` so a resumed run doesn't re-ask.
   if (!session.answered.includes('skillSelection')) {
     const specs = selectSkills(session.answers);
-    const chosen = await confirmSkillSelection(specs);
+    const initial = record
+      ? initialSkills(
+          record,
+          specs.map((s) => s.id),
+        )
+      : undefined;
+    const chosen = await confirmSkillSelection(specs, undefined, initial);
     session = recordAnswer(session, 'skillSelection', chosen);
     if (chosen.length === 0) {
       note(
@@ -424,11 +487,48 @@ export async function run(): Promise<void> {
     ),
   };
 
+  // --- Re-run: keep what has not changed ---
+  // Skills kept here are marked done, so generation skips them the way it
+  // skips skills an interrupted run already finished.
+  if (record) {
+    const state = skillFileState(record, (rel) => fileHash(rel));
+    const plan = planRegeneration(
+      record,
+      selectSkills(answers).map((s) => s.id),
+      changedKeys(record.answers, recordableAnswers(session.answers)),
+      state,
+      pkg.version,
+    );
+    for (const id of [...plan.keep, ...plan.keptEdited]) session = recordGenerated(session, id);
+    const lines = [
+      `• Regenerate: ${plan.regenerate.length > 0 ? plan.regenerate.join(', ') : 'none'}`,
+      `• Keep: ${plan.keep.length > 0 ? plan.keep.join(', ') : 'none'}`,
+    ];
+    if (plan.keptEdited.length > 0) {
+      lines.push(
+        `• Kept because you edited them, though what they describe changed: ${plan.keptEdited.join(', ')}. Delete a file and re-run to regenerate it.`,
+      );
+    }
+    note(lines.join('\n'), 'Skills');
+    // AGENTS.md is always rewritten. Keep a copy of the user's edits.
+    if (record.agentsMd) {
+      const now = fileHash(record.agentsMd.file);
+      if (now !== undefined && now !== record.agentsMd.sha256) {
+        const backups = backupFiles([AGENTS_ENTRYPOINT]);
+        if (backups.length > 0) {
+          note(backups.map((b) => `• ${b}`).join('\n'), 'You edited AGENTS.md; saved a copy');
+        }
+      }
+    }
+  }
+
   // --- Overwrite guard ---
   // Checked before any generation work starts, so no agent call is wasted on a
   // run the user then abandons. Skipped on resume: those files exist because
   // payo's own interrupted run wrote them.
-  if (resumeCount === 0) {
+  // Skipped on re-run too: the files are the ones the record says Payo wrote,
+  // and edited skills are kept above.
+  if (resumeCount === 0 && !record) {
     const existing = existingTargets(answers);
     if (existing.length > 0) {
       const choice = await confirmOverwrite(existing);
@@ -477,7 +577,8 @@ export async function run(): Promise<void> {
         }
       },
       onSkill: (title, index, total) => log.step(`(${index}/${total}) Generating ${title}…`),
-      onSkillSkip: (title) => log.info(`${title} already generated — skipping.`),
+      onSkillSkip: (title) =>
+        log.info(record ? `${title} kept as it is.` : `${title} already generated — skipping.`),
       onSkillRetry: (title, attempt, reason) =>
         log.warn(`${title} failed (attempt ${attempt})${reason ? `: ${reason}` : ''}; retrying…`),
       onSkillResult: (title, ok, reason) => {
@@ -554,6 +655,21 @@ export async function run(): Promise<void> {
     note(zedWarnings.map((w) => `• ${w}`).join('\n'), 'Zed');
   }
 
+  // Record what this run generated, for `payo doctor` and the next re-run.
+  // A failure here must not fail a run whose files are already written.
+  const firstRecord = !fs.existsSync(RECORD_PATH);
+  try {
+    saveRunRecord(answers, result);
+    if (firstRecord) {
+      note(
+        `It records what Payo generated, so \`payo doctor\` can check for drift later and a re-run can update only what changed. Commit it, ignore it or delete it: your choice.`,
+        `Saved ${RECORD_PATH}`,
+      );
+    }
+  } catch (err) {
+    log.warn(`Could not write ${RECORD_PATH}: ${(err as Error).message}`);
+  }
+
   // Generation finished — remove the working dir (.payo/) and its session.
   cleanupWorkspace();
 
@@ -561,6 +677,7 @@ export async function run(): Promise<void> {
   // The provider's CLI agent writes it when installed; otherwise a deterministic
   // template is used as the floor.
   if (
+    !record &&
     shouldOfferBootstrapPrompt(session, startedFromExisting) &&
     (await confirmBootstrapPrompt())
   ) {
