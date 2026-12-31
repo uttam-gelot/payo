@@ -395,6 +395,52 @@ export async function confirmLeftoverSkills(ids: string[]): Promise<boolean> {
 }
 
 /**
+ * Update found skills that apply now and were never offered, because the project
+ * gained something (a database, a test runner). One yes/no for all of them.
+ */
+export async function confirmNewSkills(
+  titles: string[],
+  ask: ConfirmPrompt = confirm,
+): Promise<boolean> {
+  const value = await ask({
+    message:
+      titles.length === 1
+        ? `A new skill fits this project now: ${titles[0]}. Add it?`
+        : `New skills fit this project now: ${titles.join(', ')}. Add them?`,
+    initialValue: true,
+  });
+  guardCancel(value);
+  return value;
+}
+
+/**
+ * The user edited these skills, and what they describe has changed since. Pick
+ * the ones to regenerate; nothing is preselected, so Enter keeps every edit.
+ */
+export async function selectEditedToRegenerate(
+  ids: string[],
+  ask: MultiselectPrompt = multiselect,
+): Promise<string[]> {
+  const picked = await ask({
+    message:
+      'You edited these skills, and they are now out of date. Regenerate any? ' +
+      'Payo saves your version as SKILL.md.bak. Press Enter to keep them all.',
+    options: ids.map((id) => ({ value: id, label: id })),
+    required: false,
+    initialValues: [],
+  });
+  guardCancel(picked);
+  return picked;
+}
+
+/** Last step before Update changes anything. */
+export async function confirmUpdate(ask: ConfirmPrompt = confirm): Promise<boolean> {
+  const value = await ask({ message: 'Make these changes?', initialValue: true });
+  guardCancel(value);
+  return value;
+}
+
+/**
  * Asked when the chosen agent CLI failed the post-selection readiness check
  * (missing from PATH, or installed but didn't respond). Continuing falls back to
  * static templates for anything that CLI would have generated; declining re-opens
@@ -424,6 +470,11 @@ export async function confirmBootstrapPrompt(): Promise<boolean> {
  * Injectable for the same reason as {@link SelectPrompt} — deterministic tests
  * without mocking the @clack module.
  */
+type ConfirmPrompt = (opts: {
+  message: string;
+  initialValue?: boolean;
+}) => Promise<boolean | symbol>;
+
 type MultiselectPrompt = (opts: {
   message: string;
   options: { value: string; label: string; hint?: string }[];

@@ -38,6 +38,10 @@ jobs:
         run: |
           node dist/index.js --version
           node dist/index.js --help > /dev/null
+          # An empty project has no record, which is a note and not a failure.
+          CLI="$PWD/dist/index.js"
+          cd "$(mktemp -d)"
+          node "$CLI" doctor --json | grep '"no-record"'
 
       # The standalone binary is the install path for people without Node, so it
       # has to keep compiling. Host target only — the other four are built at
@@ -48,6 +52,9 @@ jobs:
           tar -xzf release/payo-linux-x64.tar.gz -C release
           release/payo --version
           release/payo --help > /dev/null
+          CLI="$PWD/release/payo"
+          cd "$(mktemp -d)"
+          "$CLI" doctor --json | grep '"no-record"'
 
       # The tarball must stay lean — a stray asset (e.g. a demo GIF) once pushed
       # it to 8 MB. Fail fast if it regresses past 1 MB.

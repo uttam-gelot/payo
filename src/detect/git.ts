@@ -109,9 +109,19 @@ export function detectGit(cwd: string): DetectionResult {
     }
   };
 
-  set('branchNaming', classifyBranches(branchSlugs(cwd)));
+  const slugs = branchSlugs(cwd);
+  set('branchNaming', classifyBranches(slugs));
   const subjects = git(cwd, ['log', `-n${COMMIT_SAMPLE}`, '--format=%s']) ?? [];
   set('commitConvention', classifyCommits(subjects));
 
-  return { answers, sources };
+  // Too little to go on is not the same as "no convention": CI clones one commit
+  // and one branch, and merged branches get deleted.
+  const shallow = git(cwd, ['rev-parse', '--is-shallow-repository'])?.[0] === 'true';
+  const uncertain = [
+    ...(shallow || slugs.length === 0 ? ['branchNaming'] : []),
+    ...((shallow && subjects.length < COMMIT_SAMPLE) || subjects.length === 0
+      ? ['commitConvention']
+      : []),
+  ];
+  return { answers, sources, ...(uncertain.length > 0 ? { uncertain } : {}) };
 }

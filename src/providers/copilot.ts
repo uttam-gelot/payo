@@ -10,5 +10,15 @@ export const copilotProvider: AiProvider = {
     // --allow-tool write auto-approves file edits only — shell and other tools
     // stay denied, so prompt-injected content cannot execute commands.
     buildArgs: (p) => ['-p', p, '-s', '--no-ask-user', '--allow-tool', 'write'],
+    buildReadOnlyArgs: (p) => [
+      '-p',
+      p,
+      '-s',
+      '--no-ask-user',
+      '--deny-tool',
+      'write',
+      '--deny-tool',
+      'shell',
+    ],
   },
 };

@@ -282,9 +282,10 @@ function withHooks(result: DetectionResult, hooks: DetectionResult['hooks']): De
 
 /** Merge repo-level git conventions onto a detection result (git fills, never overrides). */
 function withGit(result: DetectionResult, git: DetectionResult): DetectionResult {
-  if (Object.keys(git.answers).length === 0) return result;
+  if (Object.keys(git.answers).length === 0 && !git.uncertain) return result;
   return {
     ...result,
+    ...(git.uncertain ? { uncertain: git.uncertain } : {}),
     answers: { ...git.answers, ...result.answers },
     sources: { ...git.sources, ...result.sources },
   };

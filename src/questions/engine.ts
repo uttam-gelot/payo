@@ -74,11 +74,18 @@ export function planSkip(section: FlowSection, session: Session): PlannedDefault
 }
 
 /** Ask the section's questions in order, evaluating `when` against live answers. */
-async function askEach(section: FlowSection, session: Session): Promise<Session> {
+async function askEach(
+  section: FlowSection,
+  session: Session,
+  opts: RunFlowOptions,
+): Promise<Session> {
   for (const q of section.questions(session.answers)) {
     if (session.answered.includes(q.id)) continue;
     if (q.when && !q.when(session.answers)) continue;
-    const answer = await runQuestion(q, session.answers);
+    const answer =
+      opts.autoRecommendGates && q.skipWhenAutoRecommending
+        ? skipValue(q)
+        : await runQuestion(q, session.answers);
     session = recordAnswer(session, q.id, answer);
   }
   return session;
@@ -268,7 +275,8 @@ function outOfRangeIds(flow: FlowSection[], s: Session): string[] {
     const options = resolveOptions(q, s.answers);
     if (options.length === 0 || offersOther(q, options)) continue;
     const v = s.answers[id];
-    if (typeof v === 'string' && !options.some((o) => o.value === v)) out.push(id);
+    // 'none' is what a skipped question stores, whether or not it is an option.
+    if (typeof v === 'string' && v !== 'none' && !options.some((o) => o.value === v)) out.push(id);
   }
   return out;
 }
@@ -341,7 +349,8 @@ export interface RunFlowOptions {
    * Used by "detect everything", where the user confirms once at the review screen
    * instead of gate-by-gate. Already-answered ids (detected facts) are untouched,
    * so detection always wins over a recommended default. Sections that set
-   * `askWhenAutoRecommending` still prompt.
+   * `askWhenAutoRecommending` still prompt. Ungated questions marked
+   * `skipWhenAutoRecommending` are stored as not set.
    */
   autoRecommendGates?: boolean;
 }
@@ -431,7 +440,7 @@ export async function runFlow(
       }
     }
 
-    session = await askEach(section, session);
+    session = await askEach(section, session, opts);
   }
   return session;
 }

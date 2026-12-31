@@ -96,12 +96,12 @@
       {
         "@type": "Question",
         "name": "Does Payo work on an existing project?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo detects your stack from what's already in the repo — manifests like package.json, pyproject.toml, go.mod, Cargo.toml, composer.json, *.csproj, pom.xml, build.gradle and Gemfile, plus lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose Detect everything and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating. Run Payo again later and it offers Update, Change answers, Add or remove skills, or Start over; Update regenerates only the skills whose inputs changed and keeps the ones you edited." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo detects your stack from what's already in the repo — manifests like package.json, pyproject.toml, go.mod, Cargo.toml, composer.json, *.csproj, pom.xml, build.gradle and Gemfile, plus lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose Detect everything and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you answer a few questions and review the summary before generating. Run Payo again later and it offers Update, Change answers, Add or remove skills, or Start over; Update regenerates only the skills that would come out differently now, asks before it writes, and keeps the ones you edited." }
       },
       {
         "@type": "Question",
         "name": "How do I know when my skills are out of date?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Run payo doctor. Each Payo run saves .agents/payo.json with your answers, what detection found, a hash of each generated file, and which answers each skill depends on. Doctor compares the project with that record and changes nothing. It reports a generated skill that is missing, a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills that depend on it, Payo hook checks removed from your hook config or a new hook runner, skills you edited, a newer Payo version, and skills the new version can add. It never flags a skill you wrote yourself. After the report it offers a detailed check: your agent reads the skills and the code and reports guidance that no longer matches. payo doctor --json prints the findings for scripts and CI, and the command exits 1 when a generated skill is missing. Every fix is the same: run payo and pick Update." }
+        "acceptedAnswer": { "@type": "Answer", "text": "Run payo doctor, or npx @uge/payo doctor without installing. Each Payo run saves .agents/payo.json with your answers, what detection found, a hash of each generated file, and a hash of the prompt behind each skill. Doctor compares the project with that record and writes no files. It reports a generated skill that is missing, a skill the agent failed to write, and a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills an update would regenerate. It also reports a path a skill names that your git history shows was deleted, Payo hook checks removed or changed in your hook config, a new hook runner, missing links in .claude/skills or .windsurf/skills, skills you edited, and skills this Payo version would write differently or can add. It never flags a skill you wrote yourself. After the report it offers a detailed check. Your agent, started with its read-only options, reads the skills and the code, and doctor prints where the guidance no longer matches. payo doctor --json prints the findings for scripts and exits 1 when a generated skill is missing. To use it in CI, commit .agents/payo.json. To fix most findings, run payo and pick Update." }
       },
       {
         "@type": "Question",
@@ -122,6 +122,11 @@
         "@type": "Question",
         "name": "Does Payo add safety guardrails for databases and secrets?",
         "acceptedAnswer": { "@type": "Answer", "text": "Yes. Payo asks whether the assistant must get explicit confirmation before running destructive SQL or database migrations, and whether to add a gitleaks secret-scan convention that scans for leaked secrets before every push. Beyond the skills, Payo writes the hooks that enforce them: a git hook — in the runner you choose, Lefthook, Husky, pre-commit or plain .githooks scripts — that runs gitleaks, your test command, your linter and a format check at the stage you chose and hard-blocks the commit or push on failure, plus a native confirm prompt before destructive SQL for Claude, Cursor, Copilot, Codex, and Antigravity. If your repo already has hooks — lefthook, husky, pre-commit, simple-git-hooks or a committed .githooks directory — Payo reads what each stage already covers and leaves your setup untouched by default, asking before it merges anything. Every entry Payo writes carries a payo: marker, so a re-run updates its own checks and never touches your lines. Payo writes the config and tells you the one command that activates it — lefthook install, npx husky, pre-commit install, or git config core.hooksPath .githooks; it installs no tools itself. Both guardrails are recommended on and applied in Detect everything." }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Payo free and open source?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. MIT-licensed and free. The source is on GitHub at https://github.com/uttam-gelot/payo." }
       }
     ]
   }
@@ -546,7 +551,7 @@
         </div>
         <div class="tool">
           <div class="name"><span class="num">7</span>Re-runnable, and yours alone</div>
-          <div class="body">Re-running updates only the hook entries Payo marked and never clobbers your config. <strong>Update</strong> regenerates only the skills whose inputs changed, and <code>payo doctor</code> tells you when that is due. An interrupted run resumes from <code>.payo/</code>. No backend, no account, no telemetry — with no agent CLI installed, nothing leaves your machine.</div>
+          <div class="body">Re-running updates only the hook entries Payo marked and never clobbers your config. <strong>Update</strong> regenerates only the skills that would come out differently now, and asks before it writes. <code>payo doctor</code> tells you when an update is due. An interrupted run resumes from <code>.payo/</code>. No backend, no account, no telemetry — with no agent CLI installed, nothing leaves your machine.</div>
         </div>
       </div>
       <figure class="shot">
@@ -565,7 +570,8 @@
           your stack across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire.
           Pick <strong>Detect everything</strong> and Payo treats your code, folder structure, and git history as the
           source of truth — recording exactly what it finds (including your branch-naming and commit conventions) and
-          skipping anything it can't, with no question-by-question prompts. You land straight on the review screen and confirm.
+          skipping anything it can't. It still asks for a short project description, your git hook runner, and whether you
+          want the change-audit and code-review skills. Then you land on the review screen.
           <strong>Monorepos</strong> are detected too: it enumerates workspace members (pnpm, Cargo, <code>go.work</code>,
           Maven / Gradle…) — including nested workspaces the root never declared, like a Cargo workspace under
           <code>services/</code> — reads each package's stack, and adds a Workspace Packages list plus monorepo conventions
@@ -576,14 +582,16 @@
         </p>
         <p>
           <strong>Keep it current.</strong> Each run saves <code>.agents/payo.json</code>: your answers, what
-          detection found, a hash of each generated file, and which answers each skill depends on. Payo
+          detection found, a hash of each generated file, and a hash of the prompt behind each skill. Payo
           never commits it or adds it to <code>.gitignore</code>; that is your call. Run
-          <code>payo doctor</code> and it compares the project with that record without changing anything:
-          a generated skill that went missing, a test runner or ORM you switched (with the skills that
-          depend on it), hook checks removed from your config, skills you edited, and a newer Payo version.
+          <code>payo doctor</code>, or <code>npx @uge/payo doctor</code>, and it compares the project with that
+          record without writing any file. It reports a generated skill that went missing, a test runner or ORM
+          you switched (with the skills an update would regenerate), a path a skill names that you have since
+          deleted, hook checks removed or changed in your config, and skills you edited.
           Then it offers a detailed check where your agent reads the skills against the code.
-          Run <code>payo</code> again and pick <strong>Update</strong>: it regenerates only the skills whose
-          inputs changed and keeps the ones you edited.
+          Run <code>payo</code> again and pick <strong>Update</strong>. It lists the skills it will regenerate,
+          add and keep, and asks before it writes. Skills you edited are kept, and if the agent fails, a skill
+          keeps its earlier text.
         </p>
       </div>
     </section>
@@ -610,7 +618,7 @@
             <li><b>Answer a short questionnaire.</b> <span>Questions adapt to your stack; most have sensible defaults.</span></li>
             <li><b>Get tailored guidance files.</b> <span>Rich AI-written docs when the tool's CLI is present, solid templates otherwise.</span></li>
             <li><b>Optional bootstrap prompt.</b> <span>A paste-ready prompt to scaffold a runnable project honoring the rules.</span></li>
-            <li><b>Stay current.</b> <span>payo doctor flags drift; payo again with Update regenerates only what changed.</span></li>
+            <li><b>Stay current.</b> <span>payo doctor flags drift. Run payo again and pick Update to regenerate only what changed.</span></li>
           </ol>
           <p class="stat">Understands <b>30 frameworks</b>, <b>29 ORMs</b>, and <b>17 databases</b> across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby — from a bank of <b>200+ stack-tailored questions</b>.</p>
         </div>
@@ -646,11 +654,11 @@
         </details>
         <details>
           <summary>Does Payo work on an existing project?</summary>
-          <p>Yes. Payo detects your stack from what's already in the repo — manifests (<code>package.json</code>, <code>pyproject.toml</code>, <code>go.mod</code>, <code>Cargo.toml</code>, <code>composer.json</code>, <code>*.csproj</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>Gemfile</code>), lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose <strong>Detect everything</strong> and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you just review the summary before generating. Run Payo again later and it offers <strong>Update</strong>, <strong>Change answers</strong>, <strong>Add or remove skills</strong>, or <strong>Start over</strong>; Update regenerates only the skills whose inputs changed and keeps the ones you edited.</p>
+          <p>Yes. Payo detects your stack from what's already in the repo — manifests (<code>package.json</code>, <code>pyproject.toml</code>, <code>go.mod</code>, <code>Cargo.toml</code>, <code>composer.json</code>, <code>*.csproj</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>Gemfile</code>), lockfiles, tool configs, and folder layout — across TypeScript/JavaScript, Python, Go, Rust, PHP, C#, Java, and Ruby, then pre-fills the questionnaire. Choose <strong>Detect everything</strong> and it uses your code, folder structure, and git history as the source of truth — recording what it finds (branch-naming and commit conventions included) and skipping what it can't — so you answer a few questions and review the summary before generating. Run Payo again later and it offers <strong>Update</strong>, <strong>Change answers</strong>, <strong>Add or remove skills</strong>, or <strong>Start over</strong>; Update regenerates only the skills that would come out differently now, asks before it writes, and keeps the ones you edited.</p>
         </details>
         <details>
           <summary>How do I know when my skills are out of date?</summary>
-          <p>Run <code>payo doctor</code>. Each Payo run saves <code>.agents/payo.json</code> with your answers, what detection found, a hash of each generated file, and which answers each skill depends on. Doctor compares the project with that record and <strong>changes nothing</strong>. It reports a generated skill that is missing, a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills that depend on it, Payo hook checks removed from your hook config or a new hook runner, skills you edited, a newer Payo version, and skills the new version can add. It never flags a skill you wrote yourself. After the report it offers a detailed check: your agent reads the skills and the code and reports guidance that no longer matches. <code>payo doctor --json</code> prints the findings for scripts and CI, and the command exits 1 when a generated skill is missing. Every fix is the same: run <code>payo</code> and pick <strong>Update</strong>.</p>
+          <p>Run <code>payo doctor</code>, or <code>npx @uge/payo doctor</code> without installing. Each Payo run saves <code>.agents/payo.json</code> with your answers, what detection found, a hash of each generated file, and a hash of the prompt behind each skill. Doctor compares the project with that record and <strong>writes no files</strong>. It reports a generated skill that is missing, a skill the agent failed to write, and a stack fact that detection now reports differently (such as a switch from Vitest to Jest) with the skills an update would regenerate. It also reports a path a skill names that your git history shows was deleted, Payo hook checks removed or changed in your hook config, a new hook runner, missing links in <code>.claude/skills</code> or <code>.windsurf/skills</code>, skills you edited, and skills this Payo version would write differently or can add. It never flags a skill you wrote yourself. After the report it offers a detailed check. Your agent, started with its read-only options, reads the skills and the code, and doctor prints where the guidance no longer matches. <code>payo doctor --json</code> prints the findings for scripts and exits 1 when a generated skill is missing. To use it in CI, commit <code>.agents/payo.json</code>. To fix most findings, run <code>payo</code> and pick <strong>Update</strong>.</p>
         </details>
         <details>
           <summary>Does Payo support monorepos?</summary>

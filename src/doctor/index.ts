@@ -1,20 +1,20 @@
 /**
  * `payo doctor`: report how far the project has drifted from what Payo
  * generated. Static checks first; then, on request, a detailed check by the
- * agent. Read-only: every fix is "run `payo` and pick Update".
+ * agent. Doctor changes nothing: each finding names the fix.
  */
-import fs from 'fs';
-import path from 'path';
 import { confirm, isCancel, spinner } from '@clack/prompts';
-import { detectStack } from '../detect/index';
-import { selectSkills } from '../generator/skills';
+import { detectAiTool } from '../detect/aiconfig';
 import { providerFor } from '../generator/index';
-import { isAvailable, runAgent } from '../generator/agent';
-import { fileHash, readRecord, type ReadRecordResult } from '../state/record';
-import { runChecks, type Finding, type ProjectSnapshot } from './checks';
+import { isAvailable } from '../generator/agent';
+import type { AiProvider } from '../generator/types';
+import { SKILLS_ROOT } from '../generator/universal';
+import { getProvider, listProviders } from '../providers/index';
+import { readRecord, type ReadRecordResult } from '../state/record';
+import { runChecks, type Finding } from './checks';
+import { generatedFiles, snapshot } from './project';
 import { renderJson, renderReport, verdictOf } from './report';
-import { buildDetailedPrompt, reportPath, takeReport } from './detailed';
-import pkg from '../../package.json';
+import { readOnlyRunner, runDetailedCheck } from './detailed';
 
 export interface DoctorOptions {
   json?: boolean;
@@ -25,31 +25,29 @@ export interface DoctorOptions {
   print?: (text: string) => void;
 }
 
-/** What the project looks like now, for the record it is compared against. */
-export function snapshot(result: ReadRecordResult, cwd: string): ProjectSnapshot {
-  const detection = detectStack(cwd);
-  const applicableSkills =
-    result.status === 'ok' ? selectSkills({ ...result.record.answers }).map((s) => s.id) : [];
-  return {
-    detected: detection.answers,
-    hookRunner: detection.hooks?.runner,
-    hash: (rel) => fileHash(rel, cwd),
-    read: (rel): string | undefined => {
-      try {
-        return fs.readFileSync(path.resolve(cwd, rel), 'utf-8');
-      } catch {
-        return undefined;
-      }
-    },
-    applicableSkills,
-    payoVersion: pkg.version,
+/**
+ * Who runs the detailed check: the tool that generated the files, or without a
+ * record the one the repo looks set up for, then any installed one. The user
+ * sees the name and confirms.
+ */
+function checkerFor(result: ReadRecordResult, cwd: string): AiProvider | undefined {
+  const usable = (p: AiProvider | undefined): p is AiProvider => {
+    const runner = p && readOnlyRunner(p);
+    return runner !== undefined && isAvailable(runner);
   };
+  const candidates =
+    result.status === 'ok'
+      ? [providerFor(result.record.answers)]
+      : [getProvider(detectAiTool(cwd)), ...listProviders()];
+  return candidates.find(usable);
 }
 
 export function staticFindings(cwd: string): { result: ReadRecordResult; findings: Finding[] } {
   const result = readRecord(cwd);
   return { result, findings: runChecks(result, snapshot(result, cwd)) };
 }
+
+const hasPayoSkill = (files: string[]): boolean => files.some((f) => f.startsWith(SKILLS_ROOT));
 
 /** Run doctor and return the process exit code: 1 when any finding is an error. */
 export async function runDoctor(opts: DoctorOptions = {}): Promise<number> {
@@ -64,10 +62,13 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<number> {
   }
   print(renderReport(findings));
 
-  if (!opts.interactive || result.status !== 'ok') return code;
-  const provider = providerFor(result.record.answers);
-  const runner = provider.agent;
-  if (!runner || !isAvailable(runner)) return code;
+  if (!opts.interactive || result.status === 'invalid') return code;
+  const files = generatedFiles(result, cwd).map((f) => f.file);
+  // Without a record, an AGENTS.md alone may have nothing to do with Payo.
+  if (files.length === 0 || (result.status === 'missing' && !hasPayoSkill(files))) return code;
+  const provider = checkerFor(result, cwd);
+  const runner = provider && readOnlyRunner(provider);
+  if (!provider || !runner) return code;
 
   const go = await confirm({
     message: `Run a detailed check with ${provider.displayName}? It reads the skills and your code, and can take a few minutes.`,
@@ -75,15 +76,11 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<number> {
   });
   if (isCancel(go) || !go) return code;
 
-  const out = reportPath();
-  fs.mkdirSync(path.dirname(out), { recursive: true });
   const spin = spinner();
   spin.start(`Checking with ${provider.displayName}`);
-  const run = await runAgent(runner, buildDetailedPrompt(result.record, findings, out));
-  const report = takeReport(out);
+  const { report, why } = await runDetailedCheck(runner, files, findings);
   if (report === undefined) {
-    spin.stop(`${provider.displayName} wrote no report.`);
-    const why = run.ok ? run.stdout : run.stderr || run.stdout;
+    spin.stop(`${provider.displayName} gave no report.`);
     if (why) print(why);
     return code;
   }

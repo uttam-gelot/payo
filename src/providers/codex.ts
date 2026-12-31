@@ -39,5 +39,14 @@ export const codexProvider: AiProvider = {
       ...(caps?.supports('--skip-git-repo-check') ? ['--skip-git-repo-check'] : []),
       p,
     ],
+    // Versions without --sandbox could write by default, so they get the policy
+    // flag anyway and fail on it rather than run with write access.
+    buildReadOnlyArgs: (p, caps) => [
+      'exec',
+      '--sandbox',
+      'read-only',
+      ...(caps?.supports('--skip-git-repo-check') ? ['--skip-git-repo-check'] : []),
+      p,
+    ],
   },
 };

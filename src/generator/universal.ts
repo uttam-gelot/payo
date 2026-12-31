@@ -14,11 +14,13 @@
  * strict validator in any consuming tool must accept every SKILL.md we write, so
  * no tool-specific top-level keys (Cursor `globs`, Copilot `applyTo`, …) appear.
  */
+import fs from 'fs';
 import type { RuleSection } from './types';
 import type { SkillSpec } from './skills';
 import { renderFrontmatter } from './frontmatter';
 import { renderMarkdown } from './rules';
-import { writeArtifact } from './paths';
+import { resolveContained, writeArtifact } from './paths';
+import { sameMarkdown } from '../markdown';
 import pkg from '../../package.json';
 
 /** The tool-agnostic entrypoint every AGENTS.md-aware tool reads by default. */
@@ -65,6 +67,7 @@ export interface SkillIndexEntry {
  * Write the universal `AGENTS.md`: the deterministic base rules plus an index of
  * the skills this run generated (so a reader knows the `.agents/skills/` files
  * exist and when each applies). Replaces the former per-provider entrypoint.
+ * A file that already says this, however a formatter laid it out, is left alone.
  */
 export function writeAgentsEntrypoint(
   sections: RuleSection[],
@@ -81,8 +84,27 @@ export function writeAgentsEntrypoint(
     'follow the ones that apply. Each skill file states when it applies; load it and ' +
     'obey its rules for any matching work.';
   const body = index ? `${rules}\n\n## Skills\n\n${directive}\n\n${index}\n` : `${rules}\n`;
-  writeArtifact({ path: AGENTS_ENTRYPOINT, content: body });
+  const existing = readExisting(AGENTS_ENTRYPOINT);
+  if (existing === undefined || !sameMarkdown(existing, body)) {
+    writeArtifact({ path: AGENTS_ENTRYPOINT, content: body });
+  }
   return AGENTS_ENTRYPOINT;
+}
+
+function readExisting(rel: string): string | undefined {
+  try {
+    return fs.readFileSync(resolveContained(rel), 'utf-8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when a CLAUDE.md exists and already imports the entrypoint. The rest of
+ * the file belongs to the user then, and there is nothing left to add.
+ */
+export function claudeImportsEntrypoint(): boolean {
+  return /^\s*@(?:\.\/)?AGENTS\.md\s*$/m.test(readExisting(CLAUDE_SHIM) ?? '');
 }
 
 /**
@@ -91,6 +113,7 @@ export function writeAgentsEntrypoint(
  * entrypoint content into Claude Code with zero duplication or drift.
  */
 export function writeClaudeShim(): string {
+  if (claudeImportsEntrypoint()) return CLAUDE_SHIM;
   const content = [
     '@AGENTS.md',
     '',

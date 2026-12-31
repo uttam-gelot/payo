@@ -21,13 +21,15 @@ and generators without rebuilding.
 src/
 ├── cli/         # entry point + run orchestration (banner, resume, generate)
 ├── questions/   # the questionnaire: flow definition + engine + runner
+├── detect/      # reads the stack, git habits and hooks from an existing repo
 ├── stack/       # tech modules (frameworks, ORMs, databases) + registry
 │   ├── modules/ # one file per technology, grouped by category
 │   ├── predicates.ts  # appliesTo helpers (isTsJs, hasModeledDb, …)
 │   └── commands.ts    # pm/scaffold command helpers (pmCreate, pmRun, …)
 ├── generator/   # turns answers into files (AI agent runs or static templates)
 ├── providers/   # one entry per AI tool: id, display name, detection artifacts
-└── state/       # .payo/ session: save answers + resume progress
+├── doctor/      # `payo doctor`: compares the project with the run record
+└── state/       # .payo/ session (answers, resume) and .agents/payo.json (run record)
 ```
 
 ## Dev scripts

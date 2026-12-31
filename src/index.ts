@@ -22,13 +22,14 @@ if (action === 'version') {
   process.exit(1);
 }
 
-const main =
+const main = (
   action === 'run'
     ? run()
     : runDoctor({
         json: action.doctor.json,
         interactive: !action.doctor.json && Boolean(process.stdout.isTTY && process.stdin.isTTY),
-      }).then((code) => process.exit(code));
+      })
+).then((code) => process.exit(code));
 
 main.catch((err: unknown) => {
   // Expected filesystem failures get a clean one-line message; the .payo/

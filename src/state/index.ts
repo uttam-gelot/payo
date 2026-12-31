@@ -19,7 +19,24 @@ export const SessionSchema = z.object({
   answered: z.array(z.string()),
   /** Skill ids whose agent run completed — lets generation resume mid-way. */
   generated: z.array(z.string()).default([]),
+  /**
+   * Set when this session updates a project from its run record, so a resumed
+   * run carries on as the same update instead of as a first run.
+   */
+  rerun: z
+    .object({
+      mode: z.enum(['update', 'answers', 'skills']),
+      /** Skills left as they are on purpose. `generated` lists them too. */
+      kept: z.array(z.string()),
+      /** The kept skills that are out of date: the user kept their own edit. */
+      stale: z.array(z.string()),
+      /** The user has seen and accepted what will change; only generation is left. */
+      planned: z.boolean(),
+    })
+    .optional(),
 });
+
+export type RerunState = NonNullable<z.infer<typeof SessionSchema>['rerun']>;
 
 export type Session = z.infer<typeof SessionSchema>;
 
@@ -66,11 +83,19 @@ export function saveSession(session: Session): void {
   writeFileAtomic(sessionFile(), JSON.stringify(session, null, 2));
 }
 
-/** Delete the session file (used on Restart or after successful completion). */
+/**
+ * Delete the session file (on Restart, or when a run ends without success). The
+ * working dir goes too unless it still holds logs.
+ */
 export function clearSession(): void {
   const file = sessionFile();
   if (fs.existsSync(file)) {
     fs.unlinkSync(file);
+  }
+  try {
+    fs.rmdirSync(sessionDir());
+  } catch {
+    /* not empty, or not there */
   }
 }
 
@@ -134,6 +159,13 @@ export function forgetAnswer(session: Session, id: string): Session {
 export function recordGenerated(session: Session, id: string): Session {
   if (session.generated.includes(id)) return session;
   const updated: Session = { ...session, generated: [...session.generated, id] };
+  saveSession(updated);
+  return updated;
+}
+
+/** Store how far a re-run has got, and persist. */
+export function recordRerun(session: Session, rerun: RerunState): Session {
+  const updated: Session = { ...session, rerun };
   saveSession(updated);
   return updated;
 }

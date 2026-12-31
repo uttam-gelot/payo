@@ -33,6 +33,12 @@ export interface AgentRunner {
    * newer versions need without breaking older ones that would reject it.
    */
   buildArgs(prompt: string, caps?: AgentCaps): string[];
+  /**
+   * Flags for a prompt that only reads the project and answers on stdout. The
+   * CLI itself must refuse writes, whatever the prompt or the code it reads
+   * says. Absent when the tool cannot run that way.
+   */
+  buildReadOnlyArgs?: (prompt: string, caps?: AgentCaps) => string[];
   /** Argv for the help probe backing `caps` (default `['--help']`). */
   helpArgs?: string[];
   /** Argv for the installed-version probe (default `['--version']`). */
@@ -111,6 +117,31 @@ export interface ResumeStore {
   mark(skillId: string): void;
 }
 
+/** Options for a generate() run in a project Payo already set up. */
+export interface GenerateOptions {
+  /**
+   * Skill ids whose existing file must not be replaced by a template. The file
+   * holds text an agent wrote; a template would throw that text away. Only
+   * matters when no agent CLI can run.
+   */
+  protect?: ReadonlySet<string>;
+}
+
+/**
+ * What happened to one selected skill. With neither `wrote` nor `failed`, the
+ * run left the file as it was on purpose.
+ */
+export interface SkillOutcome {
+  id: string;
+  title: string;
+  /** Project-relative path of its SKILL.md. */
+  file: string;
+  wrote?: 'agent' | 'template';
+  /** The agent did not write it. A template may have filled in for a missing file. */
+  failed?: true;
+  reason?: string;
+}
+
 /** Outcome of a generate() run, reported to the CLI. */
 export interface GenerationResult {
   mode: 'ai' | 'static';
@@ -119,9 +150,11 @@ export interface GenerationResult {
   files: string[];
   /** AI mode: skill titles the agent generated successfully. */
   skills?: string[];
-  /** AI mode: skill titles whose agent run failed. */
+  /** One entry per selected skill. */
+  outcomes: SkillOutcome[];
+  /** Titles of the skills the agent failed to write. */
   failures?: string[];
-  /** AI mode: per-failure diagnostic (agent stderr / exit reason) for surfacing to the user. */
+  /** Per-failure diagnostic (agent stderr / exit reason) for surfacing to the user. */
   failureDetails?: { title: string; reason?: string }[];
   /**
    * The hook plan this run acted on. Reported rather than recomputed because

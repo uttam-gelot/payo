@@ -16,9 +16,11 @@ import type {
   AgentRunner,
   AiProvider,
   GenerateHooks,
+  GenerateOptions,
   GenerationResult,
   ResumeStore,
   RuleSection,
+  SkillOutcome,
 } from './types';
 import type { SkillSpec } from './skills';
 import { buildBaseRules, fenceProjectData } from './rules';
@@ -197,6 +199,52 @@ function staticSkillBody(skill: SkillSpec, answers: Answers): string {
 }
 
 /**
+ * Write everything around the skill files: AGENTS.md with an index of the skills
+ * that have a file, the CLAUDE.md shim, and the discovery shims. A skill whose
+ * run failed stays indexed while its earlier file is still there.
+ */
+function finishLayout(
+  mode: 'ai' | 'static',
+  provider: AiProvider,
+  specs: SkillSpec[],
+  answers: Answers,
+  sections: RuleSection[],
+  outcomes: SkillOutcome[],
+): GenerationResult {
+  const present = specs.filter((s) => wroteFile(skillPath(s.id)));
+  const files = [
+    writeAgentsEntrypoint(
+      sections,
+      present.map((s) => ({
+        title: s.title,
+        description: s.description,
+        path: skillPath(s.id),
+      })),
+    ),
+  ];
+  if (wantsClaudeShim(answers)) files.push(writeClaudeShim());
+  for (const s of present) files.push(skillPath(s.id));
+  for (const shim of createSkillShims(
+    present.map((s) => s.id),
+    skillShimTools(answers),
+  )) {
+    files.push(shim.path);
+  }
+  const failed = outcomes.filter((o) => o.failed);
+  return {
+    mode,
+    providerName: provider.displayName,
+    files,
+    outcomes,
+    skills: outcomes.filter((o) => !o.failed).map((o) => o.title),
+    failures: failed.length ? failed.map((o) => o.title) : undefined,
+    failureDetails: failed.length
+      ? failed.map((o) => ({ title: o.title, reason: o.reason }))
+      : undefined,
+  };
+}
+
+/**
  * The no-CLI floor. Emits the same universal layout as the agent path, with
  * deterministic content: AGENTS.md carries the complete base rules, and each
  * applicable skill gets a pointer SKILL.md plus its discovery shims.
@@ -207,39 +255,31 @@ function runStatic(
   sections: RuleSection[],
   hooks: GenerateHooks,
   resume?: ResumeStore,
+  protect: ReadonlySet<string> = new Set(),
 ): GenerationResult {
   const specs = selectSkills(answers);
   hooks.onStart?.('static', provider.displayName, specs.length + 1);
-  const index = specs.map((s) => ({
-    title: s.title,
-    description: s.description,
-    path: skillPath(s.id),
-  }));
-  const files = [writeAgentsEntrypoint(sections, index)];
-  if (wantsClaudeShim(answers)) files.push(writeClaudeShim());
-  for (const s of specs) {
-    // A skill kept from an earlier run (resume, or Update keeping an unchanged
-    // or edited skill) is left as it is on disk.
-    const rel = skillPath(s.id);
-    if (resume?.done.has(s.id) && wroteFile(rel)) {
-      hooks.onSkillSkip?.(s.title);
-      files.push(rel);
-    } else {
-      files.push(writeStaticSkill(s, staticSkillBody(s, answers)));
+  const outcomes = specs.map((s): SkillOutcome => {
+    const base = { id: s.id, title: s.title, file: skillPath(s.id) };
+    if (wroteFile(base.file)) {
+      // A skill kept from an earlier run (resume, or Update keeping an unchanged
+      // or edited skill) is left as it is on disk.
+      if (resume?.done.has(s.id)) {
+        hooks.onSkillSkip?.(s.title);
+        return base;
+      }
+      if (protect.has(s.id)) {
+        const reason = provider.agent
+          ? `\`${provider.agent.binary}\` is not installed`
+          : `${provider.displayName} has no CLI Payo can run`;
+        hooks.onSkillResult?.(s.title, false, reason);
+        return { ...base, failed: true, reason };
+      }
     }
-  }
-  for (const shim of createSkillShims(
-    specs.map((s) => s.id),
-    skillShimTools(answers),
-  )) {
-    files.push(shim.path);
-  }
-  return {
-    mode: 'static',
-    providerName: provider.displayName,
-    files,
-    skills: specs.map((s) => s.title),
-  };
+    writeStaticSkill(s, staticSkillBody(s, answers));
+    return { ...base, wrote: 'template' };
+  });
+  return finishLayout('static', provider, specs, answers, sections, outcomes);
 }
 
 /** True once a regular, non-empty file sits at `rel` — exit 0 alone is not proof of a write. */
@@ -252,17 +292,20 @@ function wroteFile(rel: string): boolean {
   }
 }
 
-/** The target's identity before an agent run, to prove the run itself wrote it. */
+/** The target before an agent run, to prove the run itself wrote it and to undo a failed one. */
 interface TargetSnapshot {
   exists: boolean;
   size: number;
   mtimeMs: number;
+  content?: Buffer;
 }
 
 function snapshotTarget(rel: string): TargetSnapshot {
+  const abs = path.resolve(process.cwd(), rel);
   try {
-    const st = fs.lstatSync(path.resolve(process.cwd(), rel));
-    return { exists: st.isFile(), size: st.size, mtimeMs: st.mtimeMs };
+    const st = fs.lstatSync(abs);
+    if (!st.isFile()) return { exists: false, size: 0, mtimeMs: 0 };
+    return { exists: true, size: st.size, mtimeMs: st.mtimeMs, content: fs.readFileSync(abs) };
   } catch {
     return { exists: false, size: 0, mtimeMs: 0 };
   }
@@ -276,14 +319,24 @@ function snapshotTarget(rel: string): TargetSnapshot {
 function verifiedWrite(rel: string, before: TargetSnapshot): boolean {
   if (!wroteFile(rel)) return false;
   if (!before.exists) return true;
-  const now = snapshotTarget(rel);
-  return now.mtimeMs !== before.mtimeMs || now.size !== before.size;
+  const st = fs.lstatSync(path.resolve(process.cwd(), rel));
+  return st.mtimeMs !== before.mtimeMs || st.size !== before.size;
 }
 
-/** Drop a failed attempt's partial output so retries and later runs never consume it. */
+/**
+ * Undo a failed attempt: drop partial output, or put back the file that was
+ * there, so neither a retry nor a later run takes half a file for a whole one.
+ */
 function cleanupFailedAttempt(rel: string, before: TargetSnapshot): void {
-  if (before.exists) return; // pre-existing content is not ours to delete
-  fs.rmSync(path.resolve(process.cwd(), rel), { recursive: true, force: true });
+  const abs = path.resolve(process.cwd(), rel);
+  if (!before.exists) {
+    fs.rmSync(abs, { recursive: true, force: true });
+    return;
+  }
+  const now = snapshotTarget(rel);
+  if (!before.content || now.content?.equals(before.content)) return;
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, before.content);
 }
 
 /** Configured concurrency, clamped to [1, n] for this batch. */
@@ -318,7 +371,10 @@ interface SkillRun {
   skill: SkillSpec;
   /** Project-relative path the skill was directed to write. */
   path: string;
+  /** The skill needs no work: this run wrote it, or it was already done. */
   wrote: boolean;
+  /** An earlier run wrote it and this one left it alone. */
+  skipped?: boolean;
   /** When wrote is false: the agent's stderr / exit diagnostic, for surfacing. */
   reason?: string;
 }
@@ -353,7 +409,7 @@ function runParallel(
     // disk is reused as-is — no model call. A missing file self-heals (re-runs).
     if (resume?.done.has(skill.id) && wroteFile(rel)) {
       hooks.onSkillSkip?.(skill.title);
-      return { skill, path: rel, wrote: true };
+      return { skill, path: rel, wrote: true, skipped: true };
     }
     hooks.onSkill?.(skill.title, i + 1, specs.length);
     // Create the target directory up front: sandboxed agents are routinely
@@ -362,10 +418,10 @@ function runParallel(
     const prompt = promptFor(skill, rel);
     // Retry transient agent failures; success = exit 0 AND a verified write —
     // a pre-existing file left untouched by a no-op run must not pass.
-    const before = snapshotTarget(rel);
     let wrote = false;
     let reason: string | undefined;
     for (let attempt = 1; attempt <= attempts && !wrote; attempt++) {
+      const before = snapshotTarget(rel);
       const result = await runAgent(runner, prompt);
       wrote = result.ok && verifiedWrite(rel, before);
       if (!wrote) {
@@ -389,7 +445,11 @@ function runParallel(
         if (attempt < attempts) hooks.onSkillRetry?.(skill.title, attempt, reason);
       }
     }
-    if (wrote) resume?.mark(skill.id);
+    if (wrote) {
+      // Before the skill is marked done: a resumed run does not look at it again.
+      ensureFrontmatter(skill, rel);
+      resume?.mark(skill.id);
+    }
     hooks.onSkillResult?.(skill.title, wrote, wrote ? undefined : reason);
     return { skill, path: rel, wrote, reason: wrote ? undefined : reason };
   });
@@ -399,8 +459,10 @@ function runParallel(
  * AI mode: the agent authors each skill's `.agents/skills/<id>/SKILL.md` in a
  * bounded parallel pool. After the survivors are on disk (frontmatter
  * guaranteed), write the universal entrypoint + shim and the discovery shims.
- * Returns null if the agent wrote nothing usable, so the caller falls through to
- * the static floor.
+ *
+ * A failed skill keeps the file it had. When the agent wrote nothing at all, a
+ * template fills in for each skill that has no file, so a first run still leaves
+ * the full layout behind. Those skills count as failed too.
  */
 async function runUniversal(
   provider: AiProvider,
@@ -410,7 +472,7 @@ async function runUniversal(
   sections: RuleSection[],
   hooks: GenerateHooks,
   resume?: ResumeStore,
-): Promise<GenerationResult | null> {
+): Promise<GenerationResult> {
   hooks.onStart?.('ai', provider.displayName, specs.length);
   // Guidance-section titles are module-authored (not owned by any one skill),
   // so they're always kept in full rather than scoped — see `sectionsFor`.
@@ -432,48 +494,26 @@ async function runUniversal(
     resume,
   );
 
-  const generated: SkillRun[] = [];
-  const failures: string[] = [];
-  const failureDetails: { title: string; reason?: string }[] = [];
-  for (const r of runs) {
-    if (r.wrote) {
-      ensureFrontmatter(r.skill, r.path);
-      generated.push(r);
-    } else {
-      failures.push(r.skill.title);
-      failureDetails.push({ title: r.skill.title, reason: r.reason });
-    }
+  const templates = runs.every((r) => !r.wrote)
+    ? runs.filter((r) => !wroteFile(r.path)).map((r) => r.skill)
+    : [];
+  if (templates.length > 0) {
+    hooks.onStart?.('static', provider.displayName, templates.length);
+    for (const s of templates) writeStaticSkill(s, staticSkillBody(s, answers));
   }
-  if (generated.length === 0) return null;
-
-  const files: string[] = [];
-  files.push(
-    writeAgentsEntrypoint(
-      sections,
-      generated.map((r) => ({
-        title: r.skill.title,
-        description: r.skill.description,
-        path: r.path,
-      })),
-    ),
-  );
-  if (wantsClaudeShim(answers)) files.push(writeClaudeShim());
-  for (const r of generated) files.push(r.path);
-  for (const shim of createSkillShims(
-    generated.map((r) => r.skill.id),
-    skillShimTools(answers),
-  )) {
-    files.push(shim.path);
-  }
-
-  return {
-    mode: 'ai',
-    providerName: provider.displayName,
-    files,
-    skills: generated.map((r) => r.skill.title),
-    failures: failures.length ? failures : undefined,
-    failureDetails: failureDetails.length ? failureDetails : undefined,
-  };
+  const outcomes = runs.map((r): SkillOutcome => {
+    const base = { id: r.skill.id, title: r.skill.title, file: r.path };
+    if (r.skipped) return base;
+    if (r.wrote) return { ...base, wrote: 'agent' };
+    return {
+      ...base,
+      ...(templates.includes(r.skill) ? { wrote: 'template' as const } : {}),
+      failed: true,
+      reason: r.reason,
+    };
+  });
+  const mode = templates.length > 0 ? 'static' : 'ai';
+  return finishLayout(mode, provider, specs, answers, sections, outcomes);
 }
 
 /** The provider Strategy for the collected answers (custom tools ⇒ generic). */
@@ -574,6 +614,19 @@ export function backupFiles(relPaths: string[]): string[] {
   return backups;
 }
 
+/** Copy each existing file to `<path>.bak`, leaving the original in place. */
+export function copyToBackup(relPaths: string[]): string[] {
+  const backups: string[] = [];
+  for (const rel of relPaths) {
+    const src = path.resolve(process.cwd(), rel);
+    if (!fs.existsSync(src)) continue;
+    fs.rmSync(src + '.bak', { recursive: true, force: true });
+    fs.copyFileSync(src, src + '.bak');
+    backups.push(rel + '.bak');
+  }
+  return backups;
+}
+
 /** What a skill's prompt is made of, split by whether other skills share it. */
 export interface SkillPromptParts {
   /** Skill id → the parts only that skill gets: task, own sections, static body, description. */
@@ -627,6 +680,7 @@ export async function generate(
   answers: Answers,
   hooks: GenerateHooks = {},
   resume?: ResumeStore,
+  opts: GenerateOptions = {},
 ): Promise<GenerationResult> {
   const provider = providerFor(answers);
   // The hook plan is decided BEFORE any content is written, and stashed on the
@@ -641,12 +695,11 @@ export async function generate(
     const specs = selectSkills(planned);
     if (specs.length > 0) {
       const result = await runUniversal(provider, runner, specs, planned, sections, hooks, resume);
-      // null ⇒ the agent wrote nothing usable; fall through to the static floor.
-      if (result) return withHooks(result, planned);
+      return withHooks(result, planned);
     }
   }
 
-  return withHooks(runStatic(provider, planned, sections, hooks, resume), planned);
+  return withHooks(runStatic(provider, planned, sections, hooks, resume, opts.protect), planned);
 }
 
 /**
@@ -671,8 +724,8 @@ export async function generateBootstrap(
     const commands = resolveCommands(answers);
     const prompt = buildBootstrapMetaPrompt(answers, files, provider.displayName, commands);
     const attempts = config.generation.retries() + 1;
-    const before = snapshotTarget(rel);
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      const before = snapshotTarget(rel);
       const result = await runAgent(runner, prompt);
       if (result.ok && verifiedWrite(rel, before)) return { mode: 'ai', path: rel };
       cleanupFailedAttempt(rel, before);

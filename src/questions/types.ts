@@ -51,6 +51,12 @@ export interface Question {
    * fabricated, but these policies are applied (and surfaced explicitly to the user).
    */
   policyDefault?: boolean;
+  /**
+   * "Detect everything" only: store "not set" instead of asking. For a question
+   * outside a gated group whose answer is a fact about the code: when detection
+   * found nothing, a default would describe something the project does not have.
+   */
+  skipWhenAutoRecommending?: boolean;
 }
 
 /** Yields zero or more questions given current answers. Unit of composition. */

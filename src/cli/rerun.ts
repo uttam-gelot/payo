@@ -2,8 +2,8 @@
  * Re-running Payo in a project that already has a run record.
  *
  * Instead of the full questionnaire, the user picks what they want:
- *   - Update: keep the answers, take in what detection now sees, regenerate
- *     only the skills that changed.
+ *   - Update: keep the answers, take in what detection now sees, show what is out
+ *     of date, and regenerate only that.
  *   - Change answers: review and edit the recorded answers, then regenerate the
  *     skills those answers feed.
  *   - Add or remove skills: pick the skill set again; only new skills are
@@ -15,7 +15,8 @@
 import { select } from '@clack/prompts';
 import type { Answers } from '../questions/types';
 import type { Session } from '../state/index';
-import type { RunRecord } from '../state/record';
+import { isEdited, isTemplate, type RunRecord } from '../state/record';
+import { changedKeys, knownSkills, namesOldValue } from '../state/drift';
 import { guardCancel } from '../questions/runner';
 import { compareVersions } from '../doctor/checks';
 
@@ -48,36 +49,6 @@ export async function confirmRerunMode(
   return value as RerunMode;
 }
 
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/**
- * Answers for Update: the recorded answers, plus every fact detection now
- * reports differently, but only where the user had accepted what detection
- * said last time. An answer the user set against detection stays theirs.
- */
-export function updatedAnswers(record: RunRecord, detected: Answers): Answers {
-  const out: Answers = { ...record.answers };
-  const keys = new Set([...Object.keys(record.detected), ...Object.keys(detected)]);
-  for (const key of keys) {
-    const before = record.detected[key];
-    const now = detected[key];
-    if (same(before, now)) continue;
-    const accepted = before === undefined || same(record.answers[key], before);
-    if (!accepted) continue;
-    if (now === undefined) delete out[key];
-    else out[key] = now;
-  }
-  return out;
-}
-
-/** Answer keys whose values differ between two answer sets. */
-export function changedKeys(before: Answers, after: Answers): string[] {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-  return [...keys].filter((k) => !same(before[k], after[k])).sort();
-}
-
 /**
  * A session that starts from the recorded answers. Every recorded answer is
  * marked answered, so the questionnaire asks only questions this Payo version
@@ -106,66 +77,104 @@ export function initialSkills(record: RunRecord, applicable: string[]): string[]
   return applicable.filter((id) => id in record.skills || !declined.has(id));
 }
 
-export interface SkillFileState {
-  /** Recorded skills whose file is gone. */
-  missing: ReadonlySet<string>;
-  /** Recorded skills whose file differs from what Payo wrote. */
-  edited: ReadonlySet<string>;
+/**
+ * Update's skill set: the skills the last run generated or tried to, plus the
+ * ones that apply now and were never offered. A declined skill is neither.
+ */
+export function updateSkills(
+  record: RunRecord,
+  applicable: string[],
+): { have: string[]; fresh: string[] } {
+  const known = knownSkills(record);
+  const failed = new Set(record.failedSkills);
+  return {
+    have: applicable.filter((id) => id in record.skills || failed.has(id)),
+    fresh: applicable.filter((id) => !known.has(id)),
+  };
 }
 
 export interface RegenPlan {
+  /** Recorded skills to write again: out of date, failed last time, or deleted. */
   regenerate: string[];
+  /** Skills this project does not have yet. */
+  added: string[];
+  /** Up to date, or changed by nothing but the user. */
   keep: string[];
-  /** Kept only because the user edited them, though their inputs changed. */
-  keptEdited: string[];
+  /** Out of date, but the user edited them: their call. */
+  editedStale: string[];
+}
+
+export interface RegenContext {
+  /** The answers this run generates from. */
+  answers: Answers;
+  /** Prompt hash per applicable skill for those answers (`promptHashes`). */
+  hashes: ReadonlyMap<string, string>;
+  /** Text of a project file, or undefined when it is gone. */
+  read(rel: string): string | undefined;
+  installedVersion: string;
+  /** The agent CLI can run, so it can replace a template with real guidance. */
+  agentAvailable: boolean;
 }
 
 /**
- * Which selected skills to regenerate and which to keep as they are.
+ * Which selected skills to write and which to leave.
  *
- * A skill is regenerated when it is new, its file is gone, an answer it depends
- * on changed, or a newer Payo is installed (newer templates). An edited skill
- * is always kept: the user's edit wins over a refresh they did not ask for.
+ * A skill is out of date when the prompt it would be generated from has changed,
+ * or when a fact every skill shares has changed and its text still names the old
+ * value. A new Payo version alone changes nothing: only skills whose prompt it
+ * reworded are out of date. Records from before prompt hashes cannot tell, so a
+ * newer Payo refreshes their skills once.
  */
 export function planRegeneration(
   record: RunRecord,
   selected: string[],
-  changed: string[],
-  files: SkillFileState,
-  installedVersion: string,
+  ctx: RegenContext,
 ): RegenPlan {
-  const plan: RegenPlan = { regenerate: [], keep: [], keptEdited: [] };
-  const newer = compareVersions(installedVersion, record.payoVersion) > 0;
-  const sharedChanged = record.sharedInputs.some((k) => changed.includes(k));
+  const plan: RegenPlan = { regenerate: [], added: [], keep: [], editedStale: [] };
+  const changed = changedKeys(record.answers, ctx.answers);
+  const failed = new Set(record.failedSkills);
+  const newer = compareVersions(ctx.installedVersion, record.payoVersion) > 0;
   for (const id of selected) {
     const entry = record.skills[id];
-    if (!entry || files.missing.has(id)) {
+    if (!entry) {
+      (failed.has(id) ? plan.regenerate : plan.added).push(id);
+      continue;
+    }
+    const text = ctx.read(entry.file);
+    if (text === undefined) {
       plan.regenerate.push(id);
       continue;
     }
-    const stale = sharedChanged || entry.inputs.some((k) => changed.includes(k));
-    if (files.edited.has(id)) {
-      if (stale) plan.keptEdited.push(id);
-      else plan.keep.push(id);
-      continue;
-    }
-    if (stale || newer) plan.regenerate.push(id);
-    else plan.keep.push(id);
+    const promptChanged =
+      entry.promptHash === undefined
+        ? newer || entry.inputs.some((k) => changed.includes(k))
+        : entry.promptHash !== ctx.hashes.get(id);
+    const stale =
+      entry.stale === true ||
+      failed.has(id) ||
+      promptChanged ||
+      (ctx.agentAvailable && isTemplate(record, id)) ||
+      changed.some((k) => namesOldValue(record, ctx.answers, k, text));
+    if (!stale) plan.keep.push(id);
+    else if (isEdited(entry, text)) plan.editedStale.push(id);
+    else plan.regenerate.push(id);
   }
   return plan;
 }
 
-/** Missing and edited recorded skills, from file hashes now. */
-export function skillFileState(
-  record: RunRecord,
-  hash: (rel: string) => string | undefined,
-): SkillFileState {
-  const missing = new Set<string>();
-  const edited = new Set<string>();
-  for (const [id, entry] of Object.entries(record.skills)) {
-    const now = hash(entry.file);
-    if (now === undefined) missing.add(id);
-    else if (now !== entry.sha256) edited.add(id);
-  }
-  return { missing, edited };
+/** What the user is shown before anything is written. */
+export function previewLines(
+  plan: RegenPlan,
+  extra: { backups: string[]; leftover: string[] },
+): string[] {
+  const line = (label: string, ids: string[]): string[] =>
+    ids.length > 0 ? [`• ${label}: ${ids.join(', ')}`] : [];
+  return [
+    ...line('Regenerate', plan.regenerate),
+    ...line('Add', plan.added),
+    ...line('Keep', plan.keep),
+    ...line('Keep your edits, though out of date', plan.editedStale),
+    ...line('No longer applies, Payo asks before it deletes', extra.leftover),
+    ...line('Save a copy before replacing', extra.backups),
+  ];
 }

@@ -21,5 +21,14 @@ export const antigravityProvider: AiProvider = {
       '--dangerously-skip-permissions',
       '--sandbox',
     ],
+    // Plan mode reads and answers but edits nothing.
+    buildReadOnlyArgs: (p, caps) => [
+      '-p',
+      p,
+      ...(caps?.supports('--add-dir') ? ['--add-dir', process.cwd()] : []),
+      '--mode',
+      'plan',
+      '--sandbox',
+    ],
   },
 };

@@ -92,6 +92,7 @@ const core: Record<string, Question> = {
   },
   apiArchitecture: {
     id: 'apiArchitecture',
+    skipWhenAutoRecommending: true,
     type: 'select',
     message: 'API architecture?',
     options: opt.apiArchitectureOptions,
@@ -99,6 +100,7 @@ const core: Record<string, Question> = {
   },
   styling: {
     id: 'stylingLibrary',
+    skipWhenAutoRecommending: true,
     type: 'select',
     message: 'Styling / UI library?',
     options: opt.stylingOptions,
@@ -106,6 +108,7 @@ const core: Record<string, Question> = {
   },
   database: {
     id: 'database',
+    skipWhenAutoRecommending: true,
     type: 'select',
     message: 'Database?',
     options: opt.databaseOptions,
@@ -113,6 +116,7 @@ const core: Record<string, Question> = {
   },
   orm: {
     id: 'orm',
+    skipWhenAutoRecommending: true,
     type: 'select',
     summary: 'ORM / data access',
     message: 'ORM / data-access layer?',
@@ -126,7 +130,7 @@ const core: Record<string, Question> = {
     message: 'Require explicit confirmation before running destructive SQL or database migrations?',
     recommended: true,
     policyDefault: true,
-    when: (a) => a.projectType !== 'frontend' && !!a.database,
+    when: (a) => a.projectType !== 'frontend' && !!a.database && a.database !== 'none',
   },
   structure: {
     id: 'structure',
@@ -259,6 +263,7 @@ const core: Record<string, Question> = {
   },
   logger: {
     id: 'logger',
+    skipWhenAutoRecommending: true,
     type: 'select',
     summary: 'Logger',
     message: 'Logging library?',
