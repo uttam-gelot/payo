@@ -124,7 +124,17 @@ function Install-Binary($version) {
     if (-not (Test-Path $exe)) { throw "archive did not contain payo.exe" }
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    Move-Item -Path $exe -Destination (Join-Path $InstallDir 'payo.exe') -Force
+    # Start the new copy before it replaces anything.
+    $staged = Join-Path $InstallDir ("payo-new-" + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+      Move-Item -Path $exe -Destination $staged -Force
+      if (-not (Get-InstalledVersion $staged)) {
+        throw "the downloaded payo $version does not start on this machine, so it was not installed. Install with npm instead: npm i -g $Pkg"
+      }
+      Move-Item -Path $staged -Destination (Join-Path $InstallDir 'payo.exe') -Force
+    } finally {
+      Remove-Item -Force $staged -ErrorAction SilentlyContinue
+    }
     Write-Step "Installed to $(Join-Path $InstallDir 'payo.exe')"
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
@@ -250,7 +260,15 @@ function Main {
     default { Join-Path $InstallDir 'payo.exe' }
   }
 
-  Remove-StaleInstalls $installedPath
+  # Only remove the older copies once the new one is known to start.
+  $got = $version
+  if (Test-Path $installedPath) {
+    $got = Get-InstalledVersion $installedPath
+    if (-not $got) {
+      throw "payo $version was installed at $installedPath but does not start. Any older copy was kept."
+    }
+    Remove-StaleInstalls $installedPath
+  }
 
   $binDir = Split-Path -Parent $installedPath
   if (Add-ToUserPath $binDir) {
@@ -258,7 +276,6 @@ function Main {
   }
 
   Write-Host ''
-  $got = if (Test-Path $installedPath) { Get-InstalledVersion $installedPath } else { $version }
   Write-Ok "payo $got installed via $method"
   Write-Dim 'Run it in any project: payo'
   switch ($method) {

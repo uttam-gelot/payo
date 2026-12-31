@@ -1,0 +1,96 @@
+name: Binaries
+
+# Builds the standalone binaries once, then installs and starts each one on the
+# platform it is for. Called by ci.yml on pull requests and by publish.yml.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Bun cross-compiles every target from one runner. It has to be macOS, since
+    # the two macOS binaries are signed with codesign.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build:binaries
+      - uses: actions/upload-artifact@v7
+        with:
+          name: payo-binaries
+          path: release/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      PAYO_INSTALL_METHOD: binary
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        shell: bash
+        run: echo "PAYO_VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+
+      # Laid out like a GitHub release, so the real installers can fetch from it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: payo-binaries
+          path: served/v${{ env.PAYO_VERSION }}
+
+      - name: Install and start it
+        if: runner.os != 'Windows'
+        run: |
+          export PAYO_RELEASE_BASE="file://$PWD/served" PAYO_INSTALL_DIR="$RUNNER_TEMP/payo-bin"
+          sh docs/install.sh
+          CLI="$PAYO_INSTALL_DIR/payo"
+          test "$("$CLI" --version)" = "$PAYO_VERSION"
+          "$CLI" --help > /dev/null
+          cd "$(mktemp -d)"
+          # An empty project has no record, which is a note and not a failure.
+          "$CLI" doctor --json | grep '"no-record"'
+
+      # Starting it is not enough. macOS 26 and older run a program with an
+      # invalid signature, and macOS 27 kills it.
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --strict --verbose=2 "$RUNNER_TEMP/payo-bin/payo"
+
+      - name: Install and start it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $server = Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','served' -PassThru -NoNewWindow
+          try {
+            $env:PAYO_RELEASE_BASE = 'http://127.0.0.1:8765'
+            $env:PAYO_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'payo-bin'
+            foreach ($i in 1..20) {
+              try { Invoke-WebRequest $env:PAYO_RELEASE_BASE -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 500 }
+            }
+            ./docs/install.ps1
+          } finally {
+            Stop-Process -Id $server.Id
+          }
+          $cli = Join-Path $env:PAYO_INSTALL_DIR 'payo.exe'
+          $got = & $cli --version
+          if ($got -ne $env:PAYO_VERSION) { throw "expected $env:PAYO_VERSION, got '$got'" }
+          & $cli --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "--help exited $LASTEXITCODE" }
+          $project = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'empty-project')
+          Set-Location $project
+          if (-not ((& $cli doctor --json) -match '"no-record"')) { throw 'doctor did not report no-record' }
+          exit 0

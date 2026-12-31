@@ -30,6 +30,7 @@ METHOD="${PAYO_INSTALL_METHOD:-auto}"
 VERSION="${PAYO_VERSION:-}"
 FORCE="${PAYO_FORCE:-}"
 TMPDIR_PAYO=""
+STAGED=""
 
 # ---------------------------------------------------------------- output ----
 
@@ -54,6 +55,7 @@ die() {
 
 cleanup() {
   if [ -n "$TMPDIR_PAYO" ]; then rm -rf "$TMPDIR_PAYO"; fi
+  if [ -n "$STAGED" ]; then rm -f "$STAGED"; fi
   return 0
 }
 trap cleanup EXIT INT TERM
@@ -245,8 +247,15 @@ install_binary() {
 
   mkdir -p "$INSTALL_DIR"
   chmod +x "$TMPDIR_PAYO/$binname"
+  # Start the new copy before it replaces anything. This happens in the install
+  # dir because the temp dir may be mounted noexec.
+  STAGED="$INSTALL_DIR/.new-$$-$binname"
+  mv -f "$TMPDIR_PAYO/$binname" "$STAGED"
+  [ -n "$(installed_version "$STAGED")" ] ||
+    die "the downloaded payo $version does not start on this machine, so it was not installed.
+  Install with npm instead: npm i -g $PKG"
   # mv within the install dir is atomic, so a running payo is never half-replaced.
-  mv -f "$TMPDIR_PAYO/$binname" "$INSTALL_DIR/$binname"
+  mv -f "$STAGED" "$INSTALL_DIR/$binname"
   step "Installed to $INSTALL_DIR/$binname"
 }
 
@@ -394,11 +403,16 @@ main() {
     *) installed_path="$INSTALL_DIR/payo" ;;
   esac
 
-  remove_stale "$installed_path"
+  # Only remove the older copies once the new one is known to start.
+  if [ -x "$installed_path" ]; then
+    got=$(installed_version "$installed_path")
+    [ -n "$got" ] ||
+      die "payo $version was installed at $installed_path but does not start. Any older copy was kept."
+    remove_stale "$installed_path"
+  fi
   check_path "$(dirname "$installed_path")"
 
   if [ -x "$installed_path" ]; then
-    got=$(installed_version "$installed_path")
     info ""
     info "${GREEN}✓${RESET} payo ${BOLD}$got${RESET} installed via $method"
   else

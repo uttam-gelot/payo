@@ -624,6 +624,10 @@ The installer prints which of the three it used.
 > **macOS:** binaries fetched by the installer run fine. If you instead
 > download an archive from the Releases page in a browser, macOS quarantines
 > it — clear that with `xattr -d com.apple.quarantine payo`.
+>
+> On macOS 27, the Apple Silicon binaries from 2.3.0 to 2.7.0 stop at launch
+> with `Killed: 9` because their signature is invalid. Install a newer version,
+> or repair the copy you have with `codesign --force --sign - ~/.local/bin/payo`.
 
 ## Run locally
 
