@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Apple Silicon binary starts on macOS 27.** Every Mac binary from 2.3.0 to
+  2.7.0 had an invalid signature. Older macOS versions ran it anyway, but
+  macOS 27 stops it with `Killed: 9`. The binaries are now built with Bun 1.4.5
+  and signed again with `codesign`. To repair a copy you already have, run
+  `codesign --force --sign - ~/.local/bin/payo`.
+- **The installers check that the new Payo starts.** They used to delete the
+  older copy and report success even when the new one could not run. Now they
+  show an error and keep the older copy.
+
+### Changed
+
+- Every binary is installed and started on its own platform before a version is
+  published, and a release becomes "latest" only after npm and all the binaries
+  are ready.
+
 ## [2.7.0] - 2026-12-31
 
 ### Added

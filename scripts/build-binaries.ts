@@ -2,9 +2,10 @@
 /**
  * Cross-compiles the standalone payo binaries and packages them for release.
  *
- * Bun compiles every target from any host, so CI does this in a single Linux
- * job — no build matrix. Output lands in release/ as one archive per target
- * plus a SHA256SUMS the install scripts verify against.
+ * Bun compiles every target from any host, so CI does this in a single job, no
+ * build matrix. That job runs on macOS because only macOS has `codesign`; a
+ * build on another host skips the signing step. Output lands in release/ as one
+ * archive per target plus a SHA256SUMS the install scripts verify against.
  *
  *   bun run build:binaries              # all targets
  *   bun run build:binaries darwin-arm64 # one target, for local iteration
@@ -41,7 +42,12 @@ const buildDir = path.join(root, 'build');
 const releaseDir = path.join(root, 'release');
 
 function run(cmd: string, args: string[], cwd = root): void {
-  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit' });
+  const res = spawnSync(cmd, args, {
+    cwd,
+    stdio: 'inherit',
+    // Stops macOS tar from adding a `._payo` metadata file to the archives.
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
   if (res.status !== 0) {
     throw new Error(`${cmd} ${args.join(' ')} exited with ${String(res.status)}`);
   }
@@ -54,6 +60,21 @@ function sha256(file: string): string {
 function humanSize(file: string): string {
   const bytes = readFileSync(file).length;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Replace Bun's signature on a macOS binary and check the result. macOS 27 kills
+ * an Apple silicon program whose signature is invalid, which is what Bun before
+ * 1.4.1 wrote, and Bun 1.5.0 still writes an invalid one for x64.
+ */
+function signMacBinary(file: string): void {
+  if (process.platform !== 'darwin') {
+    // eslint-disable-next-line no-console
+    console.warn('  not signed: codesign needs macOS, so do not release this one');
+    return;
+  }
+  run('codesign', ['--force', '--sign', '-', file]);
+  run('codesign', ['--verify', '--strict', file]);
 }
 
 /** Compile one target and archive it with the binary at the archive root. */
@@ -76,6 +97,7 @@ function buildTarget(target: Target): string {
     '--outfile',
     path.join(outDir, binName),
   ]);
+  if (target.name.startsWith('darwin-')) signMacBinary(path.join(outDir, binName));
 
   const archive = target.windows
     ? path.join(releaseDir, `payo-${target.name}.zip`)
@@ -86,7 +108,7 @@ function buildTarget(target: Target): string {
     // -j so the archive holds payo.exe at the root, not build/<target>/payo.exe.
     run('zip', ['-qj', archive, path.join(outDir, binName)]);
   } else {
-    run('tar', ['-czf', archive, '-C', outDir, binName]);
+    run('tar', ['--no-xattrs', '-czf', archive, '-C', outDir, binName]);
   }
 
   // eslint-disable-next-line no-console

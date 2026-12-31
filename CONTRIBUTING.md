@@ -59,6 +59,8 @@ Payo ships two ways, from the same source:
   with a `SHA256SUMS`. The release workflow uploads them as GitHub Release
   assets, and `docs/install.sh` / `docs/install.ps1` download them. Pass a
   target name to build just one, e.g. `bun run build:binaries linux-x64`.
+  Release builds run on macOS, because the two macOS binaries are signed with
+  `codesign`. A build on another system skips that step.
 
 Because the binaries embed everything, the CLI must never read a file that
 ships alongside it. The logo is handled by `scripts/embed-assets.ts`, which
@@ -68,6 +70,19 @@ bakes `assets/logo.ans` and `assets/logo.inline.png` into the committed
 
 The install scripts accept `PAYO_API_URL` and `PAYO_RELEASE_BASE` overrides so
 you can point them at a local server and test without cutting a release.
+
+### Releasing
+
+1. On `main`, run `bump-my-version bump patch` (or `minor`), then push `main`
+   and the new tag.
+2. Create the GitHub release with
+   `gh release create vX.Y.Z --generate-notes --latest=false`. The installers
+   follow the latest release, so a release marked latest too early sends people
+   to files that are not there yet.
+3. The publish workflow builds and tests the binaries, publishes to npm, uploads
+   the binaries, and then marks the release as latest.
+
+CI and releases use the Bun version in `.bun-version`.
 
 ## How to add a stack module
 
