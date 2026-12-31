@@ -102,3 +102,58 @@ describe('provider agent buildArgs', () => {
     ]);
   });
 });
+
+/** The flags `payo doctor` uses: the CLI itself must refuse writes. */
+describe('provider agent buildReadOnlyArgs', () => {
+  const prompt = 'PROMPT';
+  const modern: AgentCaps = { supports: () => true };
+  const legacy: AgentCaps = { supports: () => false };
+
+  it('claude: read tools only, no permission bypass', () => {
+    const denied = ['--disallowedTools', 'Write', 'Edit', 'NotebookEdit', 'Bash'];
+    const allowed = ['--allowedTools', 'Read', 'Glob', 'Grep'];
+    expect(claudeProvider.agent?.buildReadOnlyArgs?.(prompt, modern)).toEqual([
+      '-p',
+      prompt,
+      '--tools',
+      'Read,Glob,Grep',
+      '--strict-mcp-config',
+      ...allowed,
+      ...denied,
+    ]);
+    expect(claudeProvider.agent?.buildReadOnlyArgs?.(prompt, legacy)).toEqual([
+      '-p',
+      prompt,
+      ...allowed,
+      ...denied,
+    ]);
+  });
+
+  it('codex: always names the read-only sandbox', () => {
+    expect(codexProvider.agent?.buildReadOnlyArgs?.(prompt, legacy)).toEqual([
+      'exec',
+      '--sandbox',
+      'read-only',
+      prompt,
+    ]);
+  });
+
+  it('copilot: denies writes and the shell', () => {
+    const args = copilotProvider.agent?.buildReadOnlyArgs?.(prompt) ?? [];
+    expect(args.join(' ')).toContain('--deny-tool write --deny-tool shell');
+    expect(args).not.toContain('--allow-tool');
+  });
+
+  it('antigravity: plan mode, permissions not skipped', () => {
+    const args = antigravityProvider.agent?.buildReadOnlyArgs?.(prompt, modern) ?? [];
+    expect(args.join(' ')).toContain('--mode plan --sandbox');
+    expect(args).not.toContain('--dangerously-skip-permissions');
+  });
+
+  it('cursor: no --force, ask mode where the CLI has it', () => {
+    const args = cursorProvider.agent?.buildReadOnlyArgs?.(prompt, modern) ?? [];
+    expect(args).not.toContain('--force');
+    expect(args.join(' ')).toContain('--mode ask');
+    expect(cursorProvider.agent?.buildReadOnlyArgs?.(prompt, legacy)).not.toContain('--mode');
+  });
+});

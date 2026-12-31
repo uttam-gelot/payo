@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Update shows its plan first.** It lists the skills it will regenerate, add
+  and keep, and the files it will back up, then asks before it writes. If the
+  project has gained something a new skill fits, such as a database, Payo asks
+  whether to add that skill. (#79)
+- **More doctor checks.** Doctor now reports a deleted file or folder that a
+  skill still names, a hook command someone changed, missing `.claude` and
+  `.windsurf` links, a missing `CLAUDE.md`, and skills the agent failed to
+  write. Without a record it still checks the skills Payo marked as its own. (#79)
+
+### Changed
+
+- **Update regenerates a skill only when its prompt changed.** The record now
+  stores a hash of each skill's prompt. A new Payo version no longer regenerates
+  every skill. Records from 2.6.0 still work, and Payo adds the hashes on the
+  next run. (#79)
+- **The detailed doctor check is read-only.** Payo starts the agent with its
+  read-only options and prints the report. Before, the agent could write files. (#79)
+- **A run where a skill failed exits with code 1** and names each failed skill.
+  The next Update retries them. (#79)
+
+### Fixed
+
+- **A failing agent no longer replaces your skills with templates.** On a re-run
+  each skill keeps its earlier text. (#79)
+- **An edited skill survives every Update.** The second Update used to overwrite
+  it. If an edited skill is out of date, Payo asks before regenerating it and
+  saves your version as `SKILL.md.bak`. (#79)
+- **"Detect everything" skips a database, ORM, API style, styling library or
+  logger it can't find.** It used to ask, and the defaults added PostgreSQL and
+  TypeORM to projects with no database. (#79)
+- **Doctor gives fewer false reports.** Running a formatter over a skill is not
+  an edit, a shallow clone no longer looks like a change of branch or commit
+  style, and doctor suggests Update for a changed fact only when Update would
+  change a skill. (#79)
+
 ## [2.6.0] - 2026-12-12
 
 ### Added

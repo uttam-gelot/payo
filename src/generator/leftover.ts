@@ -61,7 +61,7 @@ function present(abs: string): boolean {
  * True when the shim at `abs` belongs to Payo: a symlink into `.agents/skills/`,
  * or a copied directory whose SKILL.md carries the Payo marker.
  */
-function isPayoShim(abs: string, id: string): boolean {
+export function isPayoShim(abs: string, id: string): boolean {
   const st = fs.lstatSync(abs);
   if (st.isSymbolicLink()) {
     return path.normalize(fs.readlinkSync(abs)) === path.join('..', '..', SKILLS_ROOT, id);

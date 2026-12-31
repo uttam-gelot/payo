@@ -24,5 +24,23 @@ export const claudeProvider: AiProvider = {
       '--permission-mode',
       'bypassPermissions',
     ],
+    // --tools removes every other tool from the session; the deny list covers
+    // versions without it. No permission bypass, so anything else is refused.
+    // --strict-mcp-config leaves out the user's MCP servers, which can write too.
+    buildReadOnlyArgs: (p, caps) => [
+      '-p',
+      p,
+      ...(caps?.supports('--tools') ? ['--tools', 'Read,Glob,Grep'] : []),
+      ...(caps?.supports('--strict-mcp-config') ? ['--strict-mcp-config'] : []),
+      '--allowedTools',
+      'Read',
+      'Glob',
+      'Grep',
+      '--disallowedTools',
+      'Write',
+      'Edit',
+      'NotebookEdit',
+      'Bash',
+    ],
   },
 };

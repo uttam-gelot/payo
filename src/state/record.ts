@@ -15,6 +15,7 @@ import { execFileSync } from 'child_process';
 import { z } from 'zod';
 import type { Answers } from '../questions/types';
 import { writeFileAtomic } from '../fsutil';
+import { normalizeMarkdown } from '../markdown';
 import { HOOK_PLAN_KEY, type HookPlan } from '../generator/hookplan';
 import { NATIVE_KEY } from '../generator/native';
 import pkg from '../../package.json';
@@ -22,7 +23,13 @@ import pkg from '../../package.json';
 export const RECORD_PATH = '.agents/payo.json';
 export const RECORD_SCHEMA = 1;
 
-const FileEntry = z.object({ file: z.string(), sha256: z.string() });
+const FileEntry = z.object({
+  file: z.string(),
+  /** Hash of the file as Payo last wrote it. A different hash now is an edit. */
+  sha256: z.string(),
+  /** Hash of the same text without formatting, so a formatter run is not an edit. */
+  textSha256: z.string().optional(),
+});
 
 export const RecordSchema = z.object({
   schema: z.literal(RECORD_SCHEMA),
@@ -40,8 +47,18 @@ export const RecordSchema = z.object({
     FileEntry.extend({
       /** Answer keys this skill's own prompt depends on. */
       inputs: z.array(z.string()),
+      /** Hash of the prompt part only this skill gets (see ./drift). */
+      promptHash: z.string().optional(),
+      /** Payo wrote it from a template, not the agent. */
+      template: z.boolean().optional(),
+      /** What it describes changed, and the user kept their own edit. */
+      stale: z.boolean().optional(),
     }),
   ),
+  /** Skills whose last agent run failed. The next Update tries them again. */
+  failedSkills: z.array(z.string()).optional(),
+  /** `CLAUDE.md` and the skill links this run wrote for tools that need them. */
+  shims: z.array(z.string()).optional(),
   /** Answer keys the context shared by every skill depends on. */
   sharedInputs: z.array(z.string()),
   /** Skills that applied to these answers but the user did not select. */
@@ -70,13 +87,36 @@ export function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-/** sha256 of a project file, or undefined when it cannot be read. */
-export function fileHash(rel: string, cwd: string = process.cwd()): string | undefined {
+/** Text of a project file, or undefined when it cannot be read. */
+export function readText(rel: string, cwd: string = process.cwd()): string | undefined {
   try {
-    return sha256(fs.readFileSync(path.join(cwd, rel), 'utf-8'));
+    return fs.readFileSync(path.join(cwd, rel), 'utf-8');
   } catch {
     return undefined;
   }
+}
+
+type FileEntryValue = z.infer<typeof FileEntry>;
+
+function fileEntry(file: string, text: string): FileEntryValue {
+  return { file, sha256: sha256(text), textSha256: sha256(normalizeMarkdown(text)) };
+}
+
+/**
+ * True when `text` is no longer what Payo wrote, formatting aside. A record from
+ * before `textSha256` can only be compared byte for byte.
+ */
+export function isEdited(entry: FileEntryValue, text: string): boolean {
+  if (sha256(text) === entry.sha256) return false;
+  return entry.textSha256 === undefined || sha256(normalizeMarkdown(text)) !== entry.textSha256;
+}
+
+/** True when a recorded skill came from a template, so another may replace it. */
+export function isTemplate(record: RunRecord, id: string): boolean {
+  const entry = record.skills[id];
+  if (!entry) return false;
+  // Records from before the flag only say how the whole run was written.
+  return entry.template ?? (entry.promptHash === undefined && record.mode === 'static');
 }
 
 export function headCommit(cwd: string = process.cwd()): string | undefined {
@@ -104,6 +144,19 @@ export interface RecordInput {
   /** Skill id → its file path, for the skills this run selected. */
   skillFiles: Record<string, string>;
   inputs: { skills: Record<string, string[]>; shared: string[] };
+  /** Skill id → prompt hash, from `promptHashes`. */
+  promptHashes?: ReadonlyMap<string, string>;
+  /** Skills written from a template. */
+  templates?: ReadonlySet<string>;
+  /** Skills this run did not write: kept on purpose, or left as they were by a failed run. */
+  kept?: ReadonlySet<string>;
+  /** The kept skills that are out of date. */
+  stale?: ReadonlySet<string>;
+  /** Skills whose agent run failed. */
+  failed?: readonly string[];
+  /** The record this run started from. */
+  previous?: RunRecord;
+  shims?: string[];
   declinedSkills: string[];
   agentsMdPath?: string;
   hookPlan?: HookPlan;
@@ -113,17 +166,44 @@ export interface RecordInput {
 
 /**
  * Build the record from what the run produced. A skill whose file is missing
- * (its agent run failed and no template filled in) is left out, so doctor
- * reports it as never generated rather than as deleted.
+ * (its agent run failed) is left out of `skills`, so doctor reports it as
+ * failed rather than as deleted.
+ *
+ * A skill this run did not write keeps its previous entry. Its hash must stay
+ * the hash of what Payo wrote: hashing the file on disk would record the user's
+ * edit as Payo's own text, and the next Update would overwrite it.
  */
 export function buildRecord(input: RecordInput, cwd: string = process.cwd()): RunRecord {
   const skills: RunRecord['skills'] = {};
+  const failed = new Set(input.failed);
   for (const [id, file] of Object.entries(input.skillFiles)) {
-    const hash = fileHash(file, cwd);
-    if (hash === undefined) continue;
-    skills[id] = { file, sha256: hash, inputs: input.inputs.skills[id] ?? [] };
+    const text = readText(file, cwd);
+    if (text === undefined) continue;
+    const previous = input.previous?.skills[id];
+    const promptHash = input.promptHashes?.get(id);
+    const current = {
+      inputs: input.inputs.skills[id] ?? [],
+      ...(promptHash ? { promptHash } : {}),
+    };
+    if (input.kept?.has(id)) {
+      // Without an entry the file is the user's own, not one Payo wrote.
+      if (!previous) continue;
+      const { stale: wasStale, ...rest } = previous;
+      // Spelled out, because a record without the flag is read through `mode`,
+      // and `mode` describes this run from now on.
+      const entry = { ...rest, template: isTemplate(input.previous!, id) };
+      if (input.stale?.has(id)) skills[id] = { ...entry, stale: true };
+      else if (failed.has(id)) skills[id] = { ...entry, ...(wasStale ? { stale: true } : {}) };
+      else skills[id] = { ...entry, ...current };
+      continue;
+    }
+    skills[id] = {
+      ...fileEntry(file, text),
+      ...current,
+      ...(input.templates?.has(id) ? { template: true } : {}),
+    };
   }
-  const agentsHash = input.agentsMdPath ? fileHash(input.agentsMdPath, cwd) : undefined;
+  const agentsText = input.agentsMdPath ? readText(input.agentsMdPath, cwd) : undefined;
   const plan = input.hookPlan;
   return {
     schema: RECORD_SCHEMA,
@@ -134,10 +214,12 @@ export function buildRecord(input: RecordInput, cwd: string = process.cwd()): Ru
     answers: recordableAnswers(input.answers),
     detected: recordableAnswers(input.detected),
     skills,
+    ...(failed.size > 0 ? { failedSkills: [...failed].sort() } : {}),
+    ...(input.shims && input.shims.length > 0 ? { shims: [...input.shims].sort() } : {}),
     sharedInputs: input.inputs.shared,
     declinedSkills: [...input.declinedSkills].sort(),
-    ...(agentsHash && input.agentsMdPath
-      ? { agentsMd: { file: input.agentsMdPath, sha256: agentsHash } }
+    ...(agentsText !== undefined && input.agentsMdPath
+      ? { agentsMd: fileEntry(input.agentsMdPath, agentsText) }
       : {}),
     ...(plan && !plan.readOnly
       ? {

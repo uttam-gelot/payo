@@ -3,6 +3,12 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSyn
 import { dirname, join } from 'path';
 import { setAgentOverride, resetAgentOverride } from '../helpers/agentMock';
 import { generate } from '../../src/generator/index';
+import { planRegeneration } from '../../src/cli/rerun';
+import { detectStack } from '../../src/detect/index';
+import { promptHashes } from '../../src/state/drift';
+import { readRecord, readText, type RunRecord } from '../../src/state/record';
+import { saveRunRecord } from '../../src/state/save';
+import { runDoctor } from '../../src/doctor/index';
 import { selectSkills } from '../../src/generator/skills';
 import { inTempProject } from '../helpers/tmpProject';
 import { fullStackAnswers } from '../fixtures';
@@ -524,6 +530,114 @@ describe('generate() — AI agent orchestration (mocked agent)', () => {
         expect(at).toBeLessThan(end);
         expect(p.lastIndexOf(injected)).toBe(at);
       }
+    });
+  });
+});
+
+/** The record on disk. Fails the test when there is none. */
+function savedRecord(): RunRecord {
+  const found = readRecord();
+  if (found.status !== 'ok') throw new Error(`record is ${found.status}`);
+  return found.record;
+}
+
+/** What Update would do now with the same answers. */
+function planNow(record: RunRecord): ReturnType<typeof planRegeneration> {
+  return planRegeneration(
+    record,
+    selectSkills(answers()).map((s) => s.id),
+    {
+      answers: record.answers,
+      hashes: promptHashes(record.answers, detectStack(process.cwd()).hooks),
+      read: (rel) => readText(rel),
+      installedVersion: record.payoVersion,
+      agentAvailable: true,
+    },
+  );
+}
+
+describe('a second run over generated files', () => {
+  afterEach(() => resetAgentOverride());
+
+  it('has nothing to do when nothing changed, and doctor agrees', async () => {
+    await inTempProject(async (dir) => {
+      setAgentOverride({ isAvailable: true, runAgent: simulate('success') });
+      const a = { ...answers(), hookRunner: 'lefthook' };
+      saveRunRecord(a, await generate(a));
+      const plan = planNow(savedRecord());
+      expect(plan.regenerate).toEqual([]);
+      expect(plan.added).toEqual([]);
+      expect(plan.editedStale).toEqual([]);
+      const out: string[] = [];
+      expect(await runDoctor({ cwd: dir, json: true, print: (t) => out.push(t) })).toBe(0);
+      expect((JSON.parse(out.join('')) as { findings: unknown[] }).findings).toEqual([]);
+    });
+  });
+
+  it('a failing agent leaves every skill as it was and names the failures', async () => {
+    await inTempProject(async () => {
+      setAgentOverride({ isAvailable: true, runAgent: simulate('success') });
+      saveRunRecord(answers(), await generate(answers()));
+      const ids = selectSkills(answers()).map((s) => s.id);
+      const before = ids.map((id) => readFileSync(skillFile(id), 'utf-8'));
+
+      setAgentOverride({ isAvailable: true, runAgent: simulate('fail') });
+      const res = await generate(answers(), {}, undefined, { protect: new Set(ids) });
+      expect(ids.map((id) => readFileSync(skillFile(id), 'utf-8'))).toEqual(before);
+      expect(res.outcomes.filter((o) => o.failed).map((o) => o.id)).toEqual(ids);
+      expect(readFileSync('AGENTS.md', 'utf-8')).toContain(skillFile(ids[0]));
+
+      saveRunRecord(answers(), res);
+      expect(planNow(savedRecord()).regenerate).toEqual(ids); // tried again next time
+    });
+  });
+
+  it('without the agent CLI, a skill the agent wrote is not replaced by a template', async () => {
+    await inTempProject(async () => {
+      setAgentOverride({ isAvailable: true, runAgent: simulate('success') });
+      await generate(answers());
+      const before = readFileSync(skillFile('project-overview'), 'utf-8');
+      setAgentOverride({ isAvailable: false });
+      const protect = new Set(selectSkills(answers()).map((s) => s.id));
+      const res = await generate(answers(), {}, undefined, { protect });
+      expect(readFileSync(skillFile('project-overview'), 'utf-8')).toBe(before);
+      expect(res.outcomes.every((o) => o.failed)).toBe(true);
+    });
+  });
+
+  it('an edited skill survives a second update', async () => {
+    await inTempProject(async () => {
+      setAgentOverride({ isAvailable: true, runAgent: simulate('success') });
+      saveRunRecord(answers(), await generate(answers()));
+      writeFileSync(skillFile('testing'), 'my own rules\n');
+      for (let run = 0; run < 2; run += 1) {
+        const plan = planNow(savedRecord());
+        expect(plan.keep).toContain('testing');
+        const kept = [...plan.keep, ...plan.editedStale];
+        const res = await generate(answers(), {}, resumeWith(kept).store);
+        saveRunRecord(answers(), res, process.cwd(), { kept, stale: plan.editedStale });
+        expect(readFileSync(skillFile('testing'), 'utf-8')).toBe('my own rules\n');
+      }
+    });
+  });
+
+  it('restores the earlier text when an attempt fails halfway', async () => {
+    await inTempProject(async () => {
+      setAgentOverride({ isAvailable: true, runAgent: simulate('success') });
+      await generate(answers());
+      const before = readFileSync(skillFile('tooling'), 'utf-8');
+      setAgentOverride({
+        isAvailable: true,
+        runAgent: (r, p) => {
+          const target = /\.\/(\S+)/.exec(p)?.[1] ?? '';
+          if (!target.includes('tooling')) return simulate('success')(r, p);
+          writeFileSync(target, 'HALF');
+          return { ok: false, stderr: 'crashed' };
+        },
+      });
+      const res = await generate(answers());
+      expect(res.failures).toEqual(['Tooling']);
+      expect(readFileSync(skillFile('tooling'), 'utf-8')).toBe(before);
     });
   });
 });

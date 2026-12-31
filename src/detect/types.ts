@@ -54,6 +54,11 @@ export interface DetectionResult {
    * hooks at all, and what the generated guidance may claim is already automated.
    */
   hooks?: DetectedHooks;
+  /**
+   * Answer ids whose value may be wrong because this checkout lacks the evidence:
+   * a shallow clone has too little git history to show a convention.
+   */
+  uncertain?: string[];
 }
 
 export const EMPTY_DETECTION: DetectionResult = { answers: {}, sources: {} };

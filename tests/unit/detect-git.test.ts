@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
+import { mkdirSync } from 'fs';
+import { join } from 'path';
+import { detectStack } from '../../src/detect/index';
 import { classifyBranches, classifyCommits, detectGit } from '../../src/detect/git';
 import { inTempProject } from '../helpers/tmpProject';
 
@@ -73,5 +76,30 @@ describe('detectGit', () => {
       expect(result.answers.commitConvention).toBe('conventional');
       expect(result.answers.branchNaming).toBe('type-slash');
       expect(result.sources.commitConvention).toBe('git');
+      expect(result.uncertain).toBeUndefined();
+    }));
+
+  it('is not certain of either convention in a shallow clone', async () =>
+    inTempProject((dir) => {
+      const origin = join(dir, 'origin');
+      mkdirSync(origin);
+      git(origin, ['init', '-q', '-b', 'main']);
+      for (const m of ['feat: one', 'fix: two']) {
+        git(origin, [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.com',
+          'commit',
+          '-q',
+          '--allow-empty',
+          '-m',
+          m,
+        ]);
+      }
+      git(dir, ['clone', '-q', '--depth', '1', `file://${origin}`, 'clone']);
+      const clone = join(dir, 'clone');
+      expect(detectGit(clone).uncertain).toEqual(['branchNaming', 'commitConvention']);
+      expect(detectStack(clone).uncertain).toEqual(['branchNaming', 'commitConvention']);
     }));
 });

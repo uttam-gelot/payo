@@ -3,28 +3,22 @@
  * the code, and reports where a skill no longer matches the project. Static
  * checks see facts Payo recorded; this sees what the skills actually say.
  *
- * Read-only for the project: the agent writes one report file inside Payo's
- * working directory, which is printed and then removed.
+ * The agent gets no way to write: each provider runs it with read-only flags,
+ * and its answer on stdout is the report.
  */
-import fs from 'fs';
-import path from 'path';
-import type { RunRecord } from '../state/record';
+import { stripVTControlCharacters } from 'util';
+import type { AiProvider } from '../generator/types';
+import { runAgent, type AgentResult } from '../generator/agent';
 import type { Finding } from './checks';
-import { config } from '../config';
 
-export const REPORT_NAME = 'doctor-report.md';
-
-export function reportPath(): string {
-  return path.join(config.payo.dir(), REPORT_NAME);
+/** The provider's agent set up to read only, or undefined when it has no such mode. */
+export function readOnlyRunner(provider: AiProvider): AiProvider['agent'] {
+  const agent = provider.agent;
+  if (!agent?.buildReadOnlyArgs) return undefined;
+  return { ...agent, buildArgs: agent.buildReadOnlyArgs };
 }
 
-export function buildDetailedPrompt(
-  record: RunRecord,
-  findings: Finding[],
-  outPath: string,
-): string {
-  const skills = Object.values(record.skills).map((s) => `- ${s.file}`);
-  if (record.agentsMd) skills.unshift(`- ${record.agentsMd.file}`);
+export function buildDetailedPrompt(files: string[], findings: Finding[]): string {
   const known =
     findings.length === 0
       ? 'The static checks found nothing.'
@@ -33,7 +27,7 @@ export function buildDetailedPrompt(
     'You are checking whether the AI guidance files in this repository still match the code.',
     '',
     'Files to check:',
-    ...skills,
+    ...files.map((f) => `- ${f}`),
     '',
     'For each file, read it, then read the code it describes. Look for guidance that is now wrong:',
     '- commands, scripts or tools that no longer exist or have changed',
@@ -45,8 +39,9 @@ export function buildDetailedPrompt(
     known,
     '',
     'Rules:',
-    '- Do not change any file in the repository.',
-    `- Write your report to ${outPath} and to no other file.`,
+    '- Do not change or create any file. You have read access only.',
+    'Use only your tools for reading, listing and searching files. Do not run shell commands. They are blocked, and trying one ends the check without a report.',
+    '- Your final answer is the report. Write nothing before or after it.',
     '- Report only problems you confirmed in the code. Cite the file and line for each.',
     '- Use this format for each problem:',
     '',
@@ -55,24 +50,24 @@ export function buildDetailedPrompt(
     '  - Evidence: <file:line>',
     '  - Fix: <the change to make to the guidance>',
     '',
-    `- If you find nothing, write exactly "No problems found." to ${outPath}.`,
+    '- If you find nothing, answer exactly "No problems found."',
   ].join('\n');
 }
 
-/** Read the agent's report and remove it, along with the working dir if it is now empty. */
-export function takeReport(file: string = reportPath()): string | undefined {
-  let text: string | undefined;
-  try {
-    text = fs.readFileSync(file, 'utf-8').trim();
-  } catch {
-    return undefined;
-  }
-  fs.rmSync(file, { force: true });
-  const dir = path.dirname(file);
-  try {
-    if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
-  } catch {
-    // The directory is not ours to worry about if it cannot be read.
-  }
-  return text;
+/** The report in the agent's answer, or undefined when the run gave none. */
+export function reportFrom(run: AgentResult): string | undefined {
+  if (!run.ok) return undefined;
+  return stripVTControlCharacters(run.transcript?.stdout ?? '').trim() || undefined;
+}
+
+/** Run the check. `why` says what went wrong when there is no report. */
+export async function runDetailedCheck(
+  runner: NonNullable<AiProvider['agent']>,
+  files: string[],
+  findings: Finding[],
+): Promise<{ report?: string; why?: string }> {
+  const run = await runAgent(runner, buildDetailedPrompt(files, findings));
+  const report = reportFrom(run);
+  if (report) return { report };
+  return { why: [run.stderr, run.stdout].filter(Boolean).join(': ') };
 }

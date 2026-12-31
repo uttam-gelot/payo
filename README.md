@@ -151,8 +151,9 @@ exactly what a multi-format rules pack leaves you maintaining.
 **7. Re-runnable, and nothing leaves your machine.** Re-running Payo doesn't
 duplicate a hook or clobber your config: it updates only the hook entries it
 marked, native gates upsert, and retired files are cleaned up on your say-so.
-Run it again later and **Update** regenerates only the skills whose inputs
-changed; `payo doctor` tells you when that is due. An interrupted run resumes
+Run it again later and **Update** regenerates only the skills that would come
+out differently now. It shows the list and asks before it writes. `payo doctor`
+tells you when an update is due. An interrupted run resumes
 from `.payo/`. There's no Payo backend, no account, and no telemetry —
 without an agent CLI installed, nothing leaves your machine at all.
 
@@ -263,8 +264,10 @@ When detection finds a manifest, you get two quick choices:
     policies (no AI attribution in commits, task-scoped atomic commits, confirm
     before push, verify before push, gitleaks secret scan before push, confirm
     before destructive SQL / migrations, work from `.env.example`, and DRY/modular
-    coding standards) — all shown up front and editable on the review screen. You
-    land straight on that review screen and confirm once.
+    coding standards) — all shown up front and editable on the review screen.
+    Payo still asks what your files can't tell it: a short project description,
+    which git hook runner to use, and whether you want the change-audit and
+    code-review skills. Then you land on the review screen.
   - **Just the high-level stack** fills in the stack facts only and interviews you
     for the convention questions (folder structure and the like).
 
@@ -315,6 +318,7 @@ One universal layout, whichever agent CLI you pick — no per-tool formats:
 | `CLAUDE.md`                     | A one-line `@AGENTS.md` import shim for Claude Code < 2.1.281        |
 | `.claude/skills/**`             | Symlinks into `.agents/skills/` (dir copy on Windows) for Claude Code |
 | `.windsurf/skills/**`           | The same shim for Windsurf                                           |
+| `.agents/payo.json`             | A record of this run, read by [`payo doctor` and re-runs](#re-running-payo-and-payo-doctor) |
 
 Who reads what, with no extra work:
 
@@ -516,33 +520,53 @@ generating what's missing. Finished runs clean the directory up automatically.
 ## Re-running Payo and `payo doctor`
 
 Each finished run saves `.agents/payo.json`. It records the answers, what
-detection found, a hash of each generated file, and which answers each skill
-depends on. Payo does not commit this file or add it to `.gitignore`. You
-decide whether to commit it, ignore it or delete it.
+detection found, a hash of each generated file, and a hash of the prompt behind
+each skill. Payo does not commit this file or add it to `.gitignore`. You decide
+whether to commit it, ignore it or delete it.
 
-**`payo doctor`** checks the project against that record without changing
-anything:
+**`payo doctor`** compares the project with that record. It writes no files.
 
-- a skill Payo generated that is now missing (a problem; exit code 1)
+```bash
+payo doctor                 # or: npx @uge/payo doctor
+payo doctor --json          # findings for scripts and CI, no questions
+```
+
+It reports:
+
+- a skill Payo generated that is now missing (a problem, exit code 1)
+- skills the agent failed to write in the last run
 - a stack fact that detection now reports differently, such as a new test
-  runner, with the skills that depend on it
-- Payo's hook checks removed from the hook config, or a new hook runner
-- skills you edited, a newer Payo version, and skills this version can add
+  runner, with the skills an update would regenerate or add
+- a file or folder a skill names that your git history shows was deleted
+- Payo's hook checks removed or changed in the hook config, or a new hook runner
+- missing links in `.claude/skills` or `.windsurf/skills`, or a missing
+  `CLAUDE.md` that Payo wrote
+- skills you edited, skills this Payo version would write differently, and
+  skills it can add. Running a formatter over a skill does not count as an edit.
 
-Doctor never flags a skill you added yourself. After the report it offers a
-detailed check: your agent reads the skills and the code and reports guidance
-that no longer matches. `payo doctor --json` prints the findings for scripts and
-CI, and skips the agent check.
+Doctor never flags a skill you added yourself. Without a record it still checks
+the skills Payo marked as its own, but it can't tell what changed since. To use
+`payo doctor --json` in CI, commit `.agents/payo.json`.
+
+After the report, doctor offers a detailed check. Your agent reads the skills
+and the code, then doctor prints where the guidance no longer matches. Payo
+starts the agent with its read-only options.
 
 **Running `payo` again** where a record exists offers four choices:
 
-- **Update** keeps your answers, takes in what detection now reports, and
-  regenerates only the skills whose inputs changed. Skills you edited are kept.
-  If you edited AGENTS.md, Payo saves a copy before rewriting it.
+- **Update** keeps your answers and takes in what detection now reports. It
+  regenerates only the skills whose prompt changed, and any that are missing or
+  failed last time. Payo lists what it will regenerate, add and keep, then asks
+  before it writes. Skills you edited are kept. If an edited skill is also out of
+  date, Payo asks whether to regenerate it and saves your version as
+  `SKILL.md.bak`. If you edited AGENTS.md, Payo saves a copy before rewriting it.
 - **Change answers** opens the review screen with your saved answers.
 - **Add or remove skills** asks for the skill set again and generates only the
   new ones.
 - **Start over** asks every question again.
+
+If the agent fails on a re-run, the skill keeps its earlier text. Payo names each
+skill that failed, exits with code 1, and retries those skills on the next Update.
 
 On any re-run, Payo updates the hook entries it wrote (see
 [Guardrails](#guardrails-enforced-by-hooks-not-just-prose)). If an earlier run generated a skill you did not

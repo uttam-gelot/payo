@@ -3,6 +3,7 @@ import '../../src/stack/modules/index'; // populate the module registry
 import { inTempProject } from '../helpers/tmpProject';
 import { runFlow } from '../../src/questions/engine';
 import { flow } from '../../src/questions/flow';
+import { selectSkills } from '../../src/generator/skills';
 import { createSession, recordAnswer, type Session } from '../../src/state/index';
 import type { FlowSection } from '../../src/questions/types';
 
@@ -99,6 +100,36 @@ describe('autoRecommendGates', () => {
       s = recordAnswer(s, 'structure', 'monorepo');
       s = await runFlow(flow, s, { autoRecommendGates: true });
       expect(s.answers.structure).toBe('monorepo');
+    }));
+
+  it('stores stack facts detection did not find as not set, without asking', async () =>
+    inTempProject(async () => {
+      let s = createSession();
+      const seed: Record<string, unknown> = {
+        aiTool: 'claude',
+        supportTools: ['claude'],
+        projectType: 'full-stack',
+        projectDefinition: 'A shop.',
+        language: 'typescript',
+        framework: 'nextjs',
+        auditSkill: false,
+        reviewSkill: false,
+        hookRunner: 'none',
+      };
+      for (const [id, value] of Object.entries(seed)) s = recordAnswer(s, id, value);
+      // A prompt here would block, so finishing proves none was shown.
+      s = await runFlow(flow, s, { autoRecommendGates: true });
+      for (const id of ['apiArchitecture', 'stylingLibrary', 'database', 'logger']) {
+        expect(s.answers[id]).toBe('none');
+      }
+      expect(s.answers.orm ?? 'none').toBe('none');
+      expect(s.answers.dbSafety).toBeUndefined();
+      const ids = selectSkills(s.answers).map((x) => x.id);
+      expect(ids).not.toContain('data-layer');
+      expect(ids).not.toContain('api-conventions');
+      // The review step runs the flow again and must not reopen them.
+      const again = await runFlow(flow, s);
+      expect(again.answers.logger).toBe('none');
     }));
 
   it('leaves a section that opts out to its normal gate', async () =>

@@ -8,12 +8,15 @@ import { join } from 'path';
 import { inTempProject } from '../helpers/tmpProject';
 import {
   buildRecord,
+  isEdited,
+  isTemplate,
   readRecord,
   recordableAnswers,
   sha256,
   writeRecord,
   RECORD_PATH,
 } from '../../src/state/record';
+import { normalizeMarkdown } from '../../src/markdown';
 import { EMPTY_PLAN, type HookPlan } from '../../src/generator/hookplan';
 import { skillInputs } from '../../src/generator/inputs';
 import { fullStackAnswers } from '../fixtures';
@@ -73,6 +76,7 @@ describe('buildRecord', () => {
       expect(record.skills.testing).toEqual({
         file: '.agents/skills/testing/SKILL.md',
         sha256: sha256('testing body'),
+        textSha256: sha256(normalizeMarkdown('testing body')),
         inputs: ['testRunner'],
       });
       expect(record.declinedSkills).toEqual(['docs', 'tooling']);
@@ -101,7 +105,78 @@ describe('buildRecord', () => {
   });
 });
 
+describe('buildRecord on a re-run', () => {
+  const FILE = '.agents/skills/testing/SKILL.md';
+  const base = {
+    answers: {},
+    mode: 'ai' as const,
+    detected: {},
+    skillFiles: { testing: FILE },
+    inputs: { skills: { testing: ['testRunner'] }, shared: [] },
+    declinedSkills: [],
+  };
+
+  it('keeps the hash of what Payo wrote, so an edit stays an edit', async () => {
+    await inTempProject((dir) => {
+      file(dir, FILE, 'wrote');
+      const first = buildRecord({ ...base, promptHashes: new Map([['testing', 'a']]) });
+      file(dir, FILE, 'my edit');
+      const second = buildRecord({
+        ...base,
+        promptHashes: new Map([['testing', 'b']]),
+        previous: first,
+        kept: new Set(['testing']),
+      });
+      expect(second.skills.testing.sha256).toBe(sha256('wrote'));
+      expect(second.skills.testing.promptHash).toBe('b');
+      expect(isEdited(second.skills.testing, 'my edit')).toBe(true);
+    });
+  });
+
+  it('keeps the old prompt hash of a skill that stays out of date', async () => {
+    await inTempProject((dir) => {
+      file(dir, FILE, 'wrote');
+      const first = buildRecord({ ...base, promptHashes: new Map([['testing', 'a']]) });
+      const run = { ...base, promptHashes: new Map([['testing', 'b']]), previous: first };
+      const kept = new Set(['testing']);
+      const stale = buildRecord({ ...run, kept, stale: new Set(['testing']) });
+      expect(stale.skills.testing).toMatchObject({ promptHash: 'a', stale: true });
+      const failed = buildRecord({ ...run, kept, failed: ['testing'] });
+      expect(failed.skills.testing.promptHash).toBe('a');
+      expect(failed.failedSkills).toEqual(['testing']);
+    });
+  });
+
+  it('tells a template from a skill the agent wrote', async () => {
+    await inTempProject((dir) => {
+      file(dir, FILE, 'x');
+      expect(isTemplate(buildRecord({ ...base, templates: new Set(['testing']) }), 'testing')).toBe(
+        true,
+      );
+      expect(isTemplate(buildRecord(base), 'testing')).toBe(false);
+    });
+  });
+});
+
 describe('readRecord', () => {
+  it('reads a record written by 2.6.0', async () => {
+    await inTempProject((dir) => {
+      const old = {
+        schema: 1,
+        payoVersion: '2.6.0',
+        generatedAt: '2026-12-01T10:00:00.000Z',
+        mode: 'ai',
+        answers: {},
+        detected: {},
+        skills: { testing: { file: 't.md', sha256: 'x', inputs: [] } },
+        sharedInputs: [],
+        declinedSkills: [],
+      };
+      file(dir, RECORD_PATH, JSON.stringify(old));
+      expect(readRecord().status).toBe('ok');
+    });
+  });
+
   it('round-trips a written record', async () => {
     await inTempProject(() => {
       const record = buildRecord({
