@@ -1,9 +1,21 @@
 name: Binaries
 
 # Builds the standalone binaries once, then installs and starts each one on the
-# platform it is for. Called by ci.yml on pull requests and by publish.yml.
+# platform it is for. publish.yml calls it for every release. Pull requests only
+# run it when they change how the binaries are built or installed, because macOS
+# runners can take a while to start.
 on:
   workflow_call:
+  pull_request:
+    branches: [main]
+    paths:
+      - .bun-version
+      - .github/workflows/**
+      - bun.lock
+      - docs/install.ps1
+      - docs/install.sh
+      - package.json
+      - scripts/**
 
 permissions:
   contents: read

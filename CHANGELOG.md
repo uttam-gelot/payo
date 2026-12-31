@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Every binary is installed and started on macOS, Linux and Windows before a
-  version is published, and a release becomes "latest" only after npm and all
-  the binaries are ready.
+- Every binary is installed and started on its own platform before a version is
+  published, and a release becomes "latest" only after npm and all the binaries
+  are ready.
 
 ## [2.7.0] - 2026-12-31
 
