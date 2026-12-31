@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-31
+
 ### Added
 
 - **Update shows its plan first.** It lists the skills it will regenerate, add
@@ -824,7 +826,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-existing `CLAUDE.md` can no longer be clobbered outside the overwrite
   prompt. (#28)
 
-[Unreleased]: https://github.com/uttam-gelot/payo/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/uttam-gelot/payo/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/uttam-gelot/payo/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/uttam-gelot/payo/compare/v2.5.5...v2.6.0
 [2.5.5]: https://github.com/uttam-gelot/payo/compare/v2.5.4...v2.5.5
 [2.5.4]: https://github.com/uttam-gelot/payo/compare/v2.5.3...v2.5.4
